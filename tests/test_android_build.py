@@ -3,7 +3,7 @@ import json
 import zipfile
 from pathlib import Path
 
-from components.android_location import build
+from zju_ac.android import build
 
 
 def test_preparation_does_not_rewrite_identical_running_adb(tmp_path, monkeypatch):

@@ -61,6 +61,7 @@ def main() -> int:
 
     from .bridge import DesktopBridge
     from .ios import IosController
+    from .usb import UsbController
 
     QApplication.setAttribute(Qt.AA_DisableShaderDiskCache)
     app = QApplication([sys.argv[0]])
@@ -108,9 +109,11 @@ def main() -> int:
         return 1
     engine = QQmlApplicationEngine()
     ios = IosController(directory, app)
+    usb = UsbController(directory, ios, app)
     ios.locationsChanged.connect(bridge.reloadLocations)
     engine.rootContext().setContextProperty("backend", bridge)
     engine.rootContext().setContextProperty("iosBackend", ios)
+    engine.rootContext().setContextProperty("usbBackend", usb)
     engine.load(QUrl.fromLocalFile(str(root / "qml/Main.qml")))
     if not engine.rootObjects():
         bridge.shutdown()
@@ -163,15 +166,15 @@ def main() -> int:
 
     bridge.notification.connect(notify)
     bridge.hideRequested.connect(window.hide)
-    bridge.quitReady.connect(ios.requestShutdown)
-    ios.shutdownFinished.connect(app.quit)
-    ios.restoreFailed.connect(
+    bridge.quitReady.connect(usb.requestShutdown)
+    usb.shutdownFinished.connect(app.quit)
+    usb.restoreFailed.connect(
         lambda: QMessageBox.warning(
             None, "ZJU-AC · USB 定位", "未能恢复手机真实定位。请重新连接并恢复定位，或重启手机。"
         )
     )
     app.aboutToQuit.connect(bridge.shutdown)
-    app.aboutToQuit.connect(ios.finalize)
+    app.aboutToQuit.connect(usb.finalize)
     window.show()
     if not smoke:
         ios.startDetection()
@@ -203,6 +206,13 @@ def main() -> int:
 
         def capture_ios():
             window.grabWindow().save(str(directory / "desktop-ios.png"))
+            usb.platform = 1
+            usb._ensure_android()
+            usb._update()
+            QTimer.singleShot(300, capture_android)
+
+        def capture_android():
+            window.grabWindow().save(str(directory / "desktop-android.png"))
             app.quit()
 
         def capture_login():

@@ -32,12 +32,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
 Name: "standard"; Description: "ZJU-AC"
-Name: "full"; Description: "ZJU-AC with Android USB Location"
+Name: "full"; Description: "ZJU-AC with Android USB support tools"
 Name: "custom"; Description: "Custom installation"; Flags: iscustom
 
 [Components]
 Name: "core"; Description: "ZJU-AC"; Types: standard full custom; Flags: fixed
-Name: "androidlocation"; Description: "Android USB Location (optional, standalone)"; Types: full
+Name: "androidlocation"; Description: "Android USB support tools (ADB)"; Types: full
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -45,7 +45,7 @@ Name: "appledrivers"; Description: "Install Apple USB components (Internet and a
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: core
-Source: "{#AndroidSetupFile}"; DestDir: "{tmp}"; DestName: "ZJU-AC-Android-Setup.exe"; Flags: deleteafterinstall nocompression; Components: androidlocation
+Source: "{#AndroidResourcesDir}\*"; DestDir: "{app}\drivers\android"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: androidlocation
 
 [Dirs]
 Name: "{app}\data"; Flags: uninsneveruninstall
@@ -63,8 +63,19 @@ Filename: "{app}\ZJU-AC.exe"; Description: "Launch ZJU-AC"; Flags: nowait postin
 [Code]
 function AndroidDirectory: String;
 begin
-  { A new path is required because older core uninstall logs own the old path. }
+  Result := ExpandConstant('{app}\data\android');
+end;
+
+function StandaloneDirectory: String;
+begin
+#ifdef OwnershipTest
   Result := ExpandConstant('{app}\addons\android-location');
+#else
+  if not RegQueryStringValue(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{57358B7B-B491-4E39-A0F6-E0FC38133C26}_is1',
+      'InstallLocation', Result) then
+    Result := ExpandConstant('{app}\addons\android-location');
+#endif
 end;
 
 procedure CopyMissingData(const SourceDir, TargetDir: String);
@@ -102,38 +113,67 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if WizardIsComponentSelected('androidlocation') then
-    if FileExists(ExpandConstant('{app}\components\android-location\data\session.json')) or
-       FileExists(AndroidDirectory + '\data\session.json') then
+  if FileExists(AndroidDirectory + '\session.json') then
+    Result := 'Please restore the phone location and close ZJU-AC before updating.';
+  if FileExists(AddBackslash(StandaloneDirectory) + 'ZJU-AC.exe') then
+    Result := 'The old Android installation shares a main program directory. Please resolve that installation before upgrading.';
+  if FileExists(ExpandConstant('{app}\components\android-location\data\session.json')) or
+       FileExists(StandaloneDirectory + '\data\session.json') then
       Result := 'Please restore the phone location and close Android USB Location before updating.';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := not FileExists(AndroidDirectory + '\session.json');
+  if not Result then
+    SuppressibleMsgBox('Please restore the phone location before uninstalling ZJU-AC. Recovery data has been kept.',
+      mbError, MB_OK, IDOK);
+end;
+
+procedure RegisterExtraCloseApplicationsResources;
+begin
+#if VER >= EncodeVer(7, 0, 0)
+  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\components\android-location\ZJU-AC-Android.exe'));
+  RegisterExtraCloseApplicationsResource(AddBackslash(StandaloneDirectory) + 'ZJU-AC-Android.exe');
+#else
+  RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\components\android-location\ZJU-AC-Android.exe'));
+  RegisterExtraCloseApplicationsResource(False, AddBackslash(StandaloneDirectory) + 'ZJU-AC-Android.exe');
+#endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Parameters: String;
+  OldDirectory, OldUninstaller, OldExecutable: String;
   ExitCode: Integer;
 begin
-  if (CurStep <> ssPostInstall) or not WizardIsComponentSelected('androidlocation') then exit;
-  if not FileExists(AndroidDirectory + '\data\.legacy-migrated') then
+  if CurStep <> ssPostInstall then exit;
+  OldDirectory := StandaloneDirectory;
+  if not FileExists(AndroidDirectory + '\.unified-usb-migrated') then
+  begin
+    CopyMissingData(OldDirectory + '\data', AndroidDirectory);
     CopyMissingData(
       ExpandConstant('{app}\components\android-location\data'),
-      AndroidDirectory + '\data');
-  Parameters := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + AndroidDirectory + '"';
-  if WizardIsTaskSelected('desktopicon') then
-    Parameters := Parameters + ' /TASKS="desktopicon"'
-  else
-    Parameters := Parameters + ' /TASKS=""';
-  if Pos('/NOICONS', Uppercase(GetCmdTail)) > 0 then
-    Parameters := Parameters + ' /NOICONS';
-  if not Exec(ExpandConstant('{tmp}\ZJU-AC-Android-Setup.exe'), Parameters, '',
-      SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-    RaiseException('Cannot start the Android component installer. Please run Setup again.');
-  if (ExitCode <> 0) and (ExitCode <> 3010) then
-    RaiseException('Android component installation did not finish. Please run Setup again.');
-  if not SaveStringToFile(AndroidDirectory + '\data\.legacy-migrated', 'completed', False) then
-    RaiseException('Cannot save the Android migration status. The original data is unchanged.');
+      AndroidDirectory);
+    if not ForceDirectories(AndroidDirectory) then
+      RaiseException('Cannot create the Android data directory.');
+    if not SaveStringToFile(AndroidDirectory + '\.unified-usb-migrated', 'completed', False) then
+      RaiseException('Cannot save Android migration status. The original data is unchanged.');
+  end;
+  OldUninstaller := AddBackslash(OldDirectory) + 'unins000.exe';
+  if FileExists(OldUninstaller) then
+  begin
+    if not Exec(OldUninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '',
+        SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+      RaiseException('Cannot retire the old Android window. Please exit it and run Setup again.');
+    if (ExitCode <> 0) and (ExitCode <> 3010) then
+      RaiseException('Please finish uninstalling the old Android window and run Setup again.');
+  end;
+  OldExecutable := ExpandConstant('{app}\components\android-location\ZJU-AC-Android.exe');
+  if FileExists(OldExecutable) then
+    if not DeleteFile(OldExecutable) then
+      RaiseException('Please close the old Android window and run Setup again. Its data has been kept.');
 #ifndef OwnershipTest
-  { Retire the old shortcuts only after the separate installation succeeds. }
+  { The main USB page replaces the separate legacy window. }
   DeleteFile(ExpandConstant('{group}\Android USB Location.lnk'));
   DeleteFile(ExpandConstant('{autodesktop}\Android USB Location.lnk'));
 #endif

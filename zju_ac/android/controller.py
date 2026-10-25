@@ -1,23 +1,15 @@
-"""Separate Qt application; no imports or control of the attendance/iPhone client."""
+"""Android worker/controller hosted by the main application's USB page."""
 
-import os
 import queue
-import shutil
-import sys
 import time
-from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QThread, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtQuickControls2 import QQuickStyle
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Property, QObject, QThread, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 
 from . import __version__
 from .backend import Adb, Backend, DeviceError
 from .presets import load, point
-from .runtime import Diagnostics, base_directory, resources, settings
+from .runtime import Diagnostics, resources
 
 
 class Worker(QThread):
@@ -244,108 +236,3 @@ class Controller(QObject):
         self.closing = True
         self.worker.commands.put(("close", ()))
         self.changed.emit()
-
-
-def main():
-    if "--tools-smoke-test" in sys.argv:
-        import json
-
-        directory = Path(os.environ["ZJU_ANDROID_SMOKE_DIR"])
-        try:
-            adb = Adb(resources(), directory, settings(directory))
-            output = adb.run("version")  # Host executable check; no device/service commands.
-            success = "Android Debug Bridge version" in output
-        except Exception:
-            success = False
-        (directory / "tools-smoke.json").write_text(
-            json.dumps({"version_ok": success}), encoding="utf-8"
-        )
-        return 0 if success else 1
-    smoke = "--smoke-test" in sys.argv
-    directory = Path(os.environ["ZJU_ANDROID_SMOKE_DIR"]) if smoke else base_directory() / "data"
-    os.environ["QML_DISK_CACHE_PATH"] = str(directory / "cache/qml")
-    app = QApplication([sys.argv[0]])
-    app.setApplicationName("Android USB 定位")
-    if os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
-        fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-        for name in ("msyh.ttc", "msyhbd.ttc", "segoeui.ttf"):
-            QFontDatabase.addApplicationFont(str(fonts / name))
-    app.setFont(QFont("Microsoft YaHei UI", 10))
-    QQuickStyle.setStyle("Basic")
-    try:
-        config = settings(directory)
-        seed = resources() / "location.md"
-        if not (directory / "location.md").exists() and seed.is_file():
-            shutil.copy2(seed, directory / "location.md")
-        controller = Controller(directory, config)
-    except Exception:
-        QMessageBox.critical(
-            None, "Android USB 定位", "组件初始化失败，请检查安装目录与 data/config.toml。"
-        )
-        return 1
-    server = None
-    if not smoke:
-        import hashlib
-
-        name = "zju-android-" + hashlib.sha256(str(directory).encode()).hexdigest()[:16]
-        socket = QLocalSocket()
-        socket.connectToServer(name)
-        if socket.waitForConnected(300):
-            socket.write(b"show")
-            socket.waitForBytesWritten(500)
-            return 0
-        server = QLocalServer(app)
-        if not server.listen(name):
-            return 1
-    root = (
-        Path(sys._MEIPASS) / "android_location/qml"
-        if getattr(sys, "frozen", False)
-        else Path(__file__).with_name("qml")
-    )
-    engine = QQmlApplicationEngine()
-    engine.rootContext().setContextProperty("android", controller)
-    engine.load(QUrl.fromLocalFile(str(root / "Main.qml")))
-    if not engine.rootObjects():
-        return 1
-    window = engine.rootObjects()[0]
-    if server:
-
-        def show_window():
-            client = server.nextPendingConnection()
-            if client:
-                client.close()
-                client.deleteLater()
-            window.showNormal()
-            window.raise_()
-            window.requestActivate()
-
-        server.newConnection.connect(show_window)
-
-    def finished(restored):
-        controller.worker.wait(2000)
-        if not restored:
-            QMessageBox.warning(
-                None,
-                "定位恢复未完成",
-                "请重新连接原手机并重新打开本组件，点击恢复定位。恢复记录已保留。",
-            )
-        app.quit()
-
-    controller.exited.connect(finished)
-    window.show()
-    if smoke:
-
-        def capture():
-            window.grabWindow().save(str(directory / "android.png"))
-            app.quit()
-
-        QTimer.singleShot(1000, capture)
-    else:
-        controller.worker.start()
-    result = app.exec()
-    if controller.worker.isRunning():
-        controller.shutdown()
-        if not controller.worker.wait(45000):
-            controller.worker.backend.adb.cancel.set()
-            controller.worker.wait(5000)
-    return result

@@ -105,6 +105,10 @@ def main() -> int:
     if (ROOT / "location.md").is_file():
         shutil.copy2(ROOT / "location.md", usb_resources / "location.md")
     collect_ios17_notices(usb_resources)
+    sys.path.insert(0, str(ROOT))
+    from zju_ac.android.build import prepare_resources as prepare_android_resources
+
+    android_resources = prepare_android_resources()
     icon = build / "app.ico"
     make_icon(icon)
     from PyInstaller.utils.win32.versioninfo import (
@@ -210,24 +214,19 @@ def main() -> int:
         (ROOT / "zju_ac/desktop/qml", "zju_ac/desktop/qml"),
         (ROOT / "zju_ac/desktop/assets", "zju_ac/desktop/assets"),
         (ROOT / "build/ios-resources", "ios-resources"),
+        (ROOT / "zju_ac/android/config.toml", "zju_ac/android"),
     ):
         command += ["--add-data", f"{source}{os.pathsep}{destination}"]
     command.append(str(ROOT / "scripts/desktop_entry.py"))
     environment = os.environ.copy()
     environment["PYINSTALLER_CONFIG_DIR"] = str(build / "cache")
     subprocess.run(command, cwd=ROOT, check=True, env=environment)
-    sys.path.insert(0, str(ROOT))
-    from components.android_location.build import build as build_android
-    from components.android_location.build import build_installer as build_android_installer
-
-    android_payload = build_android(icon)
-    android_setup = build_android_installer(compiler, android_payload, icon)
     subprocess.run(
         [
             str(compiler),
             f"/DAppVersion={app_version}",
             f"/DPayloadDir={build / 'payload/ZJU-AC'}",
-            f"/DAndroidSetupFile={android_setup}",
+            f"/DAndroidResourcesDir={android_resources}",
             f"/DOutputDir={ROOT / 'dist'}",
             f"/DIconFile={icon}",
             str(ROOT / "scripts/windows_installer.iss"),

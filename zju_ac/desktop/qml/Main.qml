@@ -14,6 +14,7 @@ ApplicationWindow {
     property int page: 0
     property var draft: ({})
     property var iosExtension: typeof iosBackend === "undefined" ? null : iosBackend
+    property var usbExtension: typeof usbBackend === "undefined" ? iosExtension : usbBackend
     Theme { id: colors; dark: backend.state.dark }
     footer: Rectangle {
         visible: backend.state.message.length > 0
@@ -434,9 +435,9 @@ ApplicationWindow {
 
         Loader {
             Layout.fillWidth: true
-            active: root.page === 3 && root.iosExtension !== null
+            active: root.page === 3 && root.usbExtension !== null
             visible: root.page === 3
-            sourceComponent: Component { IosPage { controller: root.iosExtension } }
+            sourceComponent: Component { UsbPage { controller: root.usbExtension } }
         }
     }
     }

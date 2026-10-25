@@ -13,12 +13,12 @@ from . import __version__
 def base_directory():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parents[2]
 
 
 def resources():
     if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS) / "android-resources"
+        return Path(sys.executable).resolve().parent / "drivers/android"
     return Path(__file__).resolve().parents[2] / "build/android-resources"
 
 
@@ -27,7 +27,7 @@ def settings(directory):
     path = directory / "config.toml"
     if not path.exists():
         template = (
-            Path(sys._MEIPASS) / "android_location/config.toml"
+            Path(sys._MEIPASS) / "zju_ac/android/config.toml"
             if getattr(sys, "frozen", False)
             else Path(__file__).with_name("config.toml")
         )

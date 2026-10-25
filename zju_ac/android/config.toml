@@ -1,4 +1,4 @@
-# 独立 Android 组件的固定参数，UTF-8。
+# 主程序 Android USB 定位参数，UTF-8。
 update_interval = 2.0
 scan_interval = 5.0
 command_timeout = 10.0

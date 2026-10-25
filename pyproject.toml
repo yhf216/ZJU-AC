@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zju-ac"
-version = "0.14.2"
+version = "0.15.0"
 description = "Terminal login and attendance reminders for Learning at ZJU"
 requires-python = ">=3.12"
 dynamic = ["dependencies"]
@@ -17,6 +17,7 @@ zju-ac-desktop = "zju_ac.desktop.app:main"
 
 [tool.setuptools.package-data]
 "zju_ac.desktop" = ["qml/*.qml", "assets/*.svg"]
+"zju_ac.android" = ["config.toml", "tools.lock.json"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

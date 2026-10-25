@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from components.android_location.backend import (
+from zju_ac.android.backend import (
     Adb,
     Backend,
     DeviceError,
@@ -11,8 +11,8 @@ from components.android_location.backend import (
     parse_mode,
     parse_usb_serials,
 )
-from components.android_location.presets import point
-from components.android_location.runtime import Diagnostics, settings
+from zju_ac.android.presets import point
+from zju_ac.android.runtime import Diagnostics, settings
 
 SERIAL = "TEST_USB_123"
 HELP = "add-test-provider remove-test-provider set-test-provider-enabled set-test-provider-location"
@@ -245,9 +245,7 @@ def test_only_valid_read_only_location_help_can_return_255(
     process = Mock(returncode=255)
     process.communicate.return_value = (output.encode(), b"")
     process.poll.return_value = 255
-    monkeypatch.setattr(
-        "components.android_location.backend.subprocess.Popen", Mock(return_value=process)
-    )
+    monkeypatch.setattr("zju_ac.android.backend.subprocess.Popen", Mock(return_value=process))
     adb = Adb(tmp_path, tmp_path, {"adb_port": 5039, "command_timeout": 10})
     adb.verified = True
     if accepted:
