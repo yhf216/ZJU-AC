@@ -218,14 +218,16 @@ def main() -> int:
     subprocess.run(command, cwd=ROOT, check=True, env=environment)
     sys.path.insert(0, str(ROOT))
     from components.android_location.build import build as build_android
+    from components.android_location.build import build_installer as build_android_installer
 
     android_payload = build_android(icon)
+    android_setup = build_android_installer(compiler, android_payload, icon)
     subprocess.run(
         [
             str(compiler),
             f"/DAppVersion={app_version}",
             f"/DPayloadDir={build / 'payload/ZJU-AC'}",
-            f"/DAndroidPayloadDir={android_payload}",
+            f"/DAndroidSetupFile={android_setup}",
             f"/DOutputDir={ROOT / 'dist'}",
             f"/DIconFile={icon}",
             str(ROOT / "scripts/windows_installer.iss"),

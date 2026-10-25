@@ -10,6 +10,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from . import __version__
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = Path(__file__).resolve().parent
 
@@ -95,6 +97,23 @@ def build(icon):
     environment["PYINSTALLER_CONFIG_DIR"] = str(directory / "cache")
     subprocess.run(command, cwd=ROOT, check=True, env=environment)
     return directory / "payload/ZJU-AC-Android"
+
+
+def build_installer(compiler, payload, icon):
+    output = ROOT / "dist/addons"
+    subprocess.run(
+        [
+            str(compiler),
+            f"/DComponentVersion={__version__}",
+            f"/DPayloadDir={payload}",
+            f"/DOutputDir={output}",
+            f"/DIconFile={icon}",
+            str(COMPONENT / "installer.iss"),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    return output / f"Android-USB-Location-Setup-{__version__}.exe"
 
 
 if __name__ == "__main__":
