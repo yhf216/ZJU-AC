@@ -24,3 +24,5 @@ htmlcov/
 *.dpapi
 /data/
 location.md
+/components/android_location/data/
+/components/android_location/README.md

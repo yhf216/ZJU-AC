@@ -1,0 +1,287 @@
+"""USB-only ADB test providers with durable, reversible session ownership."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+MODES = {"allow", "deny", "ignore", "default", "foreground"}
+PROVIDERS = ("gps", "network")
+
+
+class DeviceError(Exception):
+    pass
+
+
+def serial(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+        raise DeviceError("设备标识无效，请重新检测 USB 手机。")
+    return value
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def parse_mode(output):
+    match = re.search(r"(?:MOCK_LOCATION|android:mock_location):\s*(\w+)", output)
+    if match and match[1] in MODES:
+        return match[1]
+    if re.search(r"No operations|No ops", output, re.I):
+        return "default"
+    raise DeviceError("无法确认模拟定位权限的原状态，未修改设备。")
+
+
+class Adb:
+    def __init__(self, resources: Path, directory: Path, settings):
+        self.resources, self.directory, self.settings = resources, directory, settings
+        self.verified = False
+        self.cancel = threading.Event()
+
+    def verify(self):
+        if self.verified:
+            return
+        try:
+            manifest = json.loads((self.resources / "manifest.json").read_text("utf-8"))
+            if (
+                not {"adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "libwinpthread-1.dll"}
+                <= manifest["files"].keys()
+            ):
+                raise ValueError()
+            for name, expected in manifest["files"].items():
+                if Path(name).name != name:
+                    raise ValueError()
+                if hashlib.sha256((self.resources / name).read_bytes()).hexdigest() != expected:
+                    raise ValueError()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise DeviceError("ADB 组件缺失或校验失败，请重新安装 Android 可选组件。") from exc
+        self.verified = True
+
+    def run(self, *args):
+        self.verify()
+        if self.cancel.is_set():
+            raise DeviceError("操作已停止。")
+        environment = os.environ.copy()
+        for key in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT", "ADB_VENDOR_KEYS"):
+            environment.pop(key, None)
+        environment["ADB_MDNS_AUTO_CONNECT"] = "0"
+        # Official Windows ADB resolves its key directory via SHGetFolderPathW;
+        # ANDROID_USER_HOME cannot redirect it. Never move/delete existing keys.
+        runtime = self.directory / "adb-runtime"
+        runtime.mkdir(parents=True, exist_ok=True)
+        environment["ANDROID_ADB_LOG_PATH"] = str(runtime / "adb.log")
+        environment["ADB_TRACE"] = ""
+        try:
+            process = subprocess.Popen(
+                [str(self.resources / "adb.exe"), "-P", str(self.settings["adb_port"]), *args],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                env=environment,
+            )
+        except OSError as exc:
+            raise DeviceError("无法启动 ADB，请检查可选组件和系统权限。") from exc
+        deadline = time.monotonic() + self.settings["command_timeout"]
+        try:
+            while True:
+                if self.cancel.is_set() or time.monotonic() >= deadline:
+                    raise DeviceError("ADB 响应超时，请解锁手机并检查 USB 连接。")
+                try:
+                    out, err = process.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=3)
+        output = out.decode("utf-8", "replace")
+        combined = output + err.decode("utf-8", "replace")
+        if process.returncode or re.search(
+            r"(?im)^\s*(error:|exception|java\.|securityexception)", combined
+        ):
+            if "unauthorized" in combined.lower():
+                raise DeviceError("请解锁手机，并在 USB 调试授权窗口中允许此电脑。")
+            if re.search(r"permission|not allowed|securityexception", combined, re.I):
+                raise DeviceError("系统拒绝模拟定位，请检查 USB 调试（安全设置）及系统支持情况。")
+            raise DeviceError("ADB 操作未完成，请检查 USB 连接、授权及系统命令支持情况。")
+        return output
+
+    def shell(self, target, *args):
+        return self.run("-s", serial(target), "shell", *args)
+
+    def stop(self):
+        # Only the separate configured port; never terminate the default 5037 server.
+        self.run("kill-server")
+
+    def devices(self):
+        result = []
+        for line in self.run("devices", "-l").splitlines():
+            parts = line.split()
+            if len(parts) < 2 or parts[1] not in {"device", "unauthorized", "offline"}:
+                continue
+            try:
+                target = serial(parts[0])  # Excludes TCP addresses and emulator serials below.
+            except DeviceError:
+                continue
+            if target.startswith("emulator-"):
+                continue
+            if parts[1] == "device":
+                try:
+                    path = self.run("-s", target, "get-devpath").strip()
+                except DeviceError:
+                    continue  # One unplugged device must not hide the others.
+                if not path.startswith("usb:"):
+                    continue
+            model = next(
+                (p[6:].replace("_", " ") for p in parts[2:] if p.startswith("model:")), "Android"
+            )
+            result.append({"serial": target, "name": model, "state": parts[1]})
+        return result
+
+
+class Backend:
+    def __init__(self, adb, directory):
+        self.adb, self.directory = adb, directory
+        self.path = directory / "session.json"
+        self.session = None
+        self.position = None
+        self.recovery = False
+        self.blocked = False
+        if self.path.exists():
+            try:
+                value = json.loads(self.path.read_text("utf-8"))
+                serial(value["serial"])
+                if (
+                    not re.fullmatch(r"\d{1,8}", value["uid"])
+                    or value["mode"] not in MODES
+                    or not isinstance(value["providers"], list)
+                    or any(p not in PROVIDERS for p in value["providers"])
+                ):
+                    raise ValueError()
+                self.session, self.recovery = value, True
+            except (OSError, ValueError, KeyError, TypeError, DeviceError):
+                self.blocked = True
+
+    def _save(self):
+        atomic_json(self.path, self.session)
+
+    def _connected(self, target):
+        if not any(d["serial"] == target and d["state"] == "device" for d in self.adb.devices()):
+            raise DeviceError("请重新连接原手机、解锁并允许 USB 调试。")
+
+    def apply(self, target, longitude, latitude):
+        from .presets import point
+
+        position = point(longitude, latitude, "wgs84")
+        target = serial(target)
+        if self.blocked:
+            raise DeviceError("恢复记录损坏，请导出诊断并检查本组件 data/session.json。")
+        if self.recovery:
+            raise DeviceError("上次定位尚未恢复，请先连接原手机并点击恢复定位。")
+        if self.session:
+            if self.session["serial"] != target:
+                raise DeviceError("请先恢复当前手机，再切换设备。")
+            self.position = position
+            self.tick()
+            return
+        self._connected(target)
+        help_text = self.adb.shell(target, "cmd", "location", "help")
+        if not all(
+            command in help_text
+            for command in (
+                "add-test-provider",
+                "remove-test-provider",
+                "set-test-provider-enabled",
+                "set-test-provider-location",
+            )
+        ):
+            raise DeviceError("此系统未开放 ADB 测试定位命令，当前组件暂不支持该系统。")
+        if self.adb.shell(target, "cmd", "location", "is-location-enabled").strip() != "true":
+            raise DeviceError("请先在手机上开启系统位置信息。")
+        dump = self.adb.shell(target, "dumpsys", "location")
+        if re.search(r"last mock location|mock provider|isMock=true", dump, re.I):
+            raise DeviceError("检测到其他模拟定位，请先在原应用中停止并恢复定位。")
+        uid = self.adb.shell(target, "id", "-u").strip()
+        if not re.fullmatch(r"\d{1,8}", uid):
+            raise DeviceError("无法确认 ADB 的定位授权身份。")
+        mode = parse_mode(self.adb.shell(target, "appops", "get", uid, "android:mock_location"))
+        self.session = {"serial": target, "uid": uid, "mode": mode, "providers": []}
+        self._save()  # Journal precedes every potentially partial write.
+        try:
+            self.adb.shell(target, "appops", "set", uid, "android:mock_location", "allow")
+            for provider in PROVIDERS:
+                self.session["providers"].append(provider)
+                self._save()
+                flag = "--requiresSatellite" if provider == "gps" else "--requiresNetwork"
+                self.adb.shell(
+                    target, "cmd", "location", "providers", "add-test-provider", provider, flag
+                )
+                self.adb.shell(
+                    target,
+                    "cmd",
+                    "location",
+                    "providers",
+                    "set-test-provider-enabled",
+                    provider,
+                    "true",
+                )
+            self.position = position
+            self.tick()
+        except Exception:
+            self.recovery = True
+            try:
+                self.restore()
+            except Exception:
+                pass  # Keep the journal and require explicit recovery after reconnect.
+            raise
+
+    def tick(self):
+        if not self.session or self.recovery or self.position is None:
+            return
+        longitude, latitude = self.position
+        try:
+            for provider in self.session["providers"]:
+                self.adb.shell(
+                    self.session["serial"],
+                    "cmd",
+                    "location",
+                    "providers",
+                    "set-test-provider-location",
+                    provider,
+                    "--location",
+                    f"{latitude:.8f},{longitude:.8f}",
+                    "--accuracy",
+                    "10",
+                )
+        except Exception:
+            self.recovery = True
+            raise
+
+    def restore(self):
+        if not self.session:
+            return
+        self.recovery = True
+        target = self.session["serial"]
+        self._connected(target)
+        for provider in list(reversed(self.session["providers"])):
+            self.adb.shell(target, "cmd", "location", "providers", "remove-test-provider", provider)
+            self.session["providers"].remove(provider)
+            self._save()
+        self.adb.shell(
+            target,
+            "appops",
+            "set",
+            self.session["uid"],
+            "android:mock_location",
+            self.session["mode"],
+        )
+        self.path.unlink(missing_ok=True)
+        self.session, self.position, self.recovery = None, None, False

@@ -1,0 +1,6 @@
+# 独立 Android 组件的固定参数，UTF-8。
+update_interval = 2.0
+scan_interval = 5.0
+command_timeout = 10.0
+# 独立 ADB 服务端口，不结束其他软件使用的 5037 服务。
+adb_port = 5039

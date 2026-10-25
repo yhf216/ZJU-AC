@@ -216,11 +216,16 @@ def main() -> int:
     environment = os.environ.copy()
     environment["PYINSTALLER_CONFIG_DIR"] = str(build / "cache")
     subprocess.run(command, cwd=ROOT, check=True, env=environment)
+    sys.path.insert(0, str(ROOT))
+    from components.android_location.build import build as build_android
+
+    android_payload = build_android(icon)
     subprocess.run(
         [
             str(compiler),
             f"/DAppVersion={app_version}",
             f"/DPayloadDir={build / 'payload/ZJU-AC'}",
+            f"/DAndroidPayloadDir={android_payload}",
             f"/DOutputDir={ROOT / 'dist'}",
             f"/DIconFile={icon}",
             str(ROOT / "scripts/windows_installer.iss"),
