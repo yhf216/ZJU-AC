@@ -237,10 +237,15 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.preferredWidth: mainScroll.availableWidth < 700 ? -1 : 250; Layout.minimumWidth: mainScroll.availableWidth < 700 ? 0 : 250; Layout.maximumWidth: mainScroll.availableWidth < 700 ? Infinity : 250; Layout.fillWidth: mainScroll.availableWidth < 700; Layout.fillHeight: true; spacing: 16
                     Panel {
-                        Layout.fillWidth: true; Layout.preferredHeight: 166
+                        Layout.fillWidth: true; Layout.preferredHeight: 190
                         ColumnLayout {
                             anchors.fill: parent; anchors.margins: 20; spacing: 10
-                            Text { text: "当前位置"; color: theme.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text { text: "签到地点"; color: theme.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                Item { Layout.fillWidth: true }
+                                ZButton { text: "重读"; secondary: true; implicitHeight: 28; implicitWidth: 64; enabled: backend.state.canEdit; onClicked: backend.reloadLocations() }
+                            }
                             Text { text: "手动选择本次使用的地点"; color: theme.muted; font.pixelSize: 11 }
                             ZCombo {
                                 Layout.fillWidth: true; model: backend.locations; textRole: "name"

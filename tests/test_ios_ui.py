@@ -7,10 +7,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtWidgets import QApplication
 
 from zju_ac.config import CONFIG_PATH
@@ -68,6 +70,44 @@ def test_startup_never_contacts_phone_and_apply_requires_explicit_action(ios):
     wait_idle(app, controller)
     backend.reset.assert_called_once_with(PHONE)
     ready.assert_called_once()
+
+
+def test_automatic_detection_starts_without_applying_and_stops_on_shutdown(ios):
+    app, controller, backend = ios
+    controller.startDetection()
+    app.processEvents()
+    wait_idle(app, controller)
+    assert controller.scan_timer.isActive()
+    backend.discover.assert_called_once()
+    assert controller.state["selectedIndex"] == 0
+    backend.prepare.assert_not_called()
+    backend.set_location.assert_not_called()
+    controller.requestShutdown()
+    assert not controller.scan_timer.isActive()
+    controller._auto_scan()
+    assert backend.discover.call_count == 1
+
+
+def test_selection_survives_reorder_and_never_silently_switches_on_disconnect(ios):
+    app, controller, backend = ios
+    other = Device("00008110-0000000000000002", "Other phone", "17.2")
+    backend.discover.return_value = [PHONE, other]
+    controller.scan()
+    wait_idle(app, controller)
+    assert controller.state["selectedIndex"] == -1
+    controller.selectDevice(1)
+    backend.discover.return_value = [other, PHONE]
+    controller.scan()
+    wait_idle(app, controller)
+    assert controller.state["selectedIndex"] == 0
+    backend.discover.return_value = [PHONE]
+    controller.scan()
+    wait_idle(app, controller)
+    assert controller.state["selectedIndex"] == -1
+    # Repeated automatic polls must not select the remaining phone either.
+    controller._start("scan", automatic=True)
+    wait_idle(app, controller)
+    assert controller.state["selectedIndex"] == -1
 
 
 def test_uncertain_location_write_still_offers_restore(ios):
@@ -141,7 +181,7 @@ def test_qml_extension_resizes_without_automatically_touching_device(ios, tmp_pa
         assert window.findChild(QObject, "iosLongitude") is not None
         assert window.findChild(QObject, "iosLatitude") is not None
         assert not window.findChild(QObject, "iosApply").property("enabled")
-        scroll = window.findChild(QObject, "mainScroll").property("contentItem")
+        scroll = window.findChild(QQuickItem, "mainScroll").property("contentItem")
         scroll.setProperty("contentY", 100)
         window.setProperty("page", 0)
         app.processEvents()

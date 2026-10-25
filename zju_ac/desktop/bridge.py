@@ -471,6 +471,23 @@ class DesktopBridge(QObject):
         self._message = ""
         self.changed.emit()
 
+    @Slot(result=bool)
+    def reloadLocations(self):
+        if not self.state["canEdit"]:
+            self._message = "请先暂停监控，再更新签到地点清单。"
+            self.changed.emit()
+            return False
+        try:
+            self.store.reload_locations()
+            self._send_settings()
+        except (OSError, ZjuError):
+            self._message = "签到地点清单未更新，请检查 location.md。"
+            self.changed.emit()
+            return False
+        self.preferencesChanged.emit()
+        self.changed.emit()
+        return True
+
     @Slot(str, float, float, result=bool)
     def saveLocation(self, name, latitude, longitude):
         if not self.state["canEdit"]:

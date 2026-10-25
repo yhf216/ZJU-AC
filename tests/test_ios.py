@@ -70,13 +70,31 @@ def test_prepare_pins_pair_mount_and_location_to_selected_device(tmp_path):
     assert backend.command.call_args.args[-1] == "reset"
 
 
-def test_ios17_is_rejected_before_any_pair_or_write(tmp_path):
+def test_ios17_delegates_to_separate_session_without_legacy_tools(tmp_path):
     backend = DeviceBackend(tmp_path)
     backend.probe = Mock(return_value=Device(SERIAL, "Test phone", "17.4"))
     backend.command = Mock()
-    with pytest.raises(DeviceError, match="17"):
-        backend.prepare(PHONE, threading.Event(), Mock())
+    backend._modern = Mock()
+    device = backend.prepare(PHONE, threading.Event(), Mock())
+    backend.set_location(device, coordinates("120", "30", "wgs84"), threading.Event())
+    backend.reset(device)
+    backend._modern.prepare.assert_called_once()
+    backend._modern.set_location.assert_called_once()
+    backend._modern.reset.assert_called_once_with(device)
     backend.command.assert_not_called()
+
+
+def test_automatic_discovery_caches_unchanged_devices_and_refreshes_after_reconnect(
+    tmp_path, monkeypatch
+):
+    backend = DeviceBackend(tmp_path)
+    monkeypatch.setattr(
+        "zju_ac.ios.device.usb_serials", Mock(side_effect=[[SERIAL], [SERIAL], [], [SERIAL]])
+    )
+    backend.probe = Mock(return_value=PHONE)
+    for _ in range(4):
+        backend.discover(threading.Event())
+    assert backend.probe.call_count == 2
 
 
 def test_device_switch_cannot_be_silently_accepted(tmp_path):

@@ -9,6 +9,7 @@ from pathlib import Path
 from ..config import Settings, parse_config
 from ..errors import ZjuError
 from ..gps import Coordinates
+from ..ios.locations import locations_file, merge_presets
 
 FIELDS = {
     "auto": "checkin.auto_checkin",
@@ -80,7 +81,18 @@ class ConfigStore:
             parse_config(tomllib.loads(content))
             self.path.write_text(content, encoding="utf-8")
         self.data = tomllib.loads(self.path.read_text(encoding="utf-8-sig"))
+        try:
+            self.data = merge_presets(self.data, locations_file(directory))
+        except (OSError, ValueError, ZjuError):
+            pass  # A malformed optional preset file must not prevent login.
         self.settings = parse_config(self.data)
+
+    def reload_locations(self):
+        try:
+            data = merge_presets(self.data, locations_file(self.directory))
+        except (OSError, ValueError, ZjuError) as exc:
+            raise ZjuError("location.md 无法读取，请检查地点及经纬度格式。") from exc
+        self._write(data)
 
     @property
     def values(self) -> dict:

@@ -126,6 +126,12 @@ def load_config(path: Path | None = None) -> Settings:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ZjuError("无法读取 config.toml，请检查根目录文件及 UTF-8 TOML 格式。") from exc
+    from .ios.locations import merge_presets
+
+    try:
+        data = merge_presets(data, path.parent / "location.md")
+    except (OSError, ValueError, ZjuError):
+        pass
     return parse_config(data)
 
 

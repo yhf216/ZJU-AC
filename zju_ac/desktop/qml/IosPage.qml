@@ -16,10 +16,10 @@ ColumnLayout {
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
             anchors.margins: 22; spacing: 14
             Text { text: "连接你的 iPhone"; font.pixelSize: 21; font.weight: Font.DemiBold; color: page.theme.text }
-            Text { Layout.fillWidth: true; text: "支持 iOS 16 及以下 · 使用 USB 数据线连接并解锁手机"; wrapMode: Text.Wrap; color: page.theme.muted; font.pixelSize: 12 }
+            Text { Layout.fillWidth: true; text: "自动检测 USB 连接 · iOS 17+ 使用独立开发者通道，首次准备镜像可能需要联网"; wrapMode: Text.Wrap; color: page.theme.muted; font.pixelSize: 12 }
             RowLayout {
                 Layout.fillWidth: true; spacing: 10
-                ZCombo { id: device; objectName: "iosDevice"; Layout.fillWidth: true; model: page.controller.devices; textRole: "name"; enabled: !page.controller.state.busy; displayText: count > 0 ? currentText : "尚未检测到设备" }
+                ZCombo { id: device; objectName: "iosDevice"; Layout.fillWidth: true; model: page.controller.devices; textRole: "name"; currentIndex: page.controller.state.selectedIndex; onActivated: page.controller.selectDevice(currentIndex); enabled: !page.controller.state.busy; displayText: currentIndex >= 0 ? currentText : "等待设备 / 请选择设备" }
                 ZButton { text: "检测设备"; enabled: !page.controller.state.busy && !page.controller.state.driverInstalling; onClicked: page.controller.scan() }
             }
             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: page.controller.state.status + " · " + page.controller.state.message; wrapMode: Text.Wrap; color: page.theme.accent; font.pixelSize: 12 }

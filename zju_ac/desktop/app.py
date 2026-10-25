@@ -9,6 +9,36 @@ from pathlib import Path
 
 def main() -> int:
     multiprocessing.freeze_support()
+    if "--ios17-import-smoke" in sys.argv:
+        import json
+
+        from ..ios.modern import load_dependencies
+
+        directory = Path(os.environ["ZJU_AC_SMOKE_DIR"])
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            load_dependencies(directory / "ios/modern")
+        except Exception as exc:
+            (directory / "ios17-import.json").write_text(
+                json.dumps(
+                    {"error_type": type(exc).__name__, "module": getattr(exc, "name", None)}
+                ),
+                encoding="utf-8",
+            )
+            return 1
+        return 0
+    if "--ios17-worker-smoke" in sys.argv:
+        from ..ios.modern import ModernClient
+
+        client = ModernClient(Path(os.environ["ZJU_AC_SMOKE_DIR"]) / "ios")
+        try:
+            client._start()
+            client._request({"operation": "ping"}, timeout=30)
+        except Exception:
+            return 1
+        finally:
+            client.close()
+        return 0
     if "--install-apple-drivers" in sys.argv:
         from ..ios.drivers import main as install_drivers
 
@@ -78,6 +108,7 @@ def main() -> int:
         return 1
     engine = QQmlApplicationEngine()
     ios = IosController(directory, app)
+    ios.locationsChanged.connect(bridge.reloadLocations)
     engine.rootContext().setContextProperty("backend", bridge)
     engine.rootContext().setContextProperty("iosBackend", ios)
     engine.load(QUrl.fromLocalFile(str(root / "qml/Main.qml")))
@@ -142,6 +173,8 @@ def main() -> int:
     app.aboutToQuit.connect(bridge.shutdown)
     app.aboutToQuit.connect(ios.finalize)
     window.show()
+    if not smoke:
+        ios.startDetection()
     if smoke:
         bridge._dark = False
         bridge.changed.emit()

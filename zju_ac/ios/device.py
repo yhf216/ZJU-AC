@@ -99,6 +99,15 @@ class DeviceBackend:
         self.directory = directory
         self.resources = resources or resource_directory()
         self._verified = False
+        self._discovered = {}
+        self._modern = None
+
+    def modern_backend(self):
+        if self._modern is None:
+            from .modern import ModernClient
+
+            self._modern = ModernClient(self.directory)
+        return self._modern
 
     def verify_tools(self):
         if self._verified:
@@ -189,8 +198,15 @@ class DeviceBackend:
         name = "".join(c for c in str(data.get("DeviceName", "iPhone")) if c.isprintable())[:100]
         return Device(serial, name, version)
 
-    def discover(self, cancel: threading.Event) -> list[Device]:
-        return [self.probe(serial, cancel) for serial in usb_serials(cancel)]
+    def discover(self, cancel: threading.Event, refresh=False) -> list[Device]:
+        serials = usb_serials(cancel)
+        self._discovered = {
+            serial: self._discovered[serial]
+            if not refresh and serial in self._discovered
+            else self.probe(serial, cancel)
+            for serial in serials
+        }
+        return list(self._discovered.values())
 
     def mounted(self, device: Device, cancel: threading.Event) -> bool:
         return bool(
@@ -202,7 +218,8 @@ class DeviceBackend:
     def prepare(self, target: Device, cancel: threading.Event, progress) -> Device:
         device = self.probe(target.serial, cancel)
         if int(device.version.split(".")[0]) >= 17:
-            raise DeviceError("当前 USB 定位通道支持 iOS 16 及以下，iOS 17+ 暂不支持。")
+            self.modern_backend().prepare(device, cancel, progress)
+            return device
         progress("请保持手机解锁，并在手机上确认信任此电脑。")
         self.command("idevicepair", "-u", device.serial, "pair", cancel=cancel)
         if int(device.version.split(".")[0]) >= 16:
@@ -247,6 +264,8 @@ class DeviceBackend:
         return device
 
     def set_location(self, device: Device, point: Coordinates, cancel: threading.Event):
+        if int(device.version.split(".")[0]) >= 17:
+            return self.modern_backend().set_location(device, point, cancel)
         self.command(
             "idevicesetlocation",
             "-u",
@@ -259,4 +278,10 @@ class DeviceBackend:
         )
 
     def reset(self, device: Device):
+        if int(device.version.split(".")[0]) >= 17:
+            return self.modern_backend().reset(device)
         self.command("idevicesetlocation", "-u", validate_serial(device.serial), "reset", timeout=8)
+
+    def close(self):
+        if self._modern is not None:
+            self._modern.close()

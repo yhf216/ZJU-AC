@@ -1,14 +1,55 @@
 """Build the Windows application and its Inno Setup installer."""
 
+import importlib.metadata as metadata
 import os
 import shutil
 import struct
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def collect_ios17_notices(target: Path):
+    """Keep upstream licenses and Python component sources with the local bundle."""
+    for name in (
+        "pymobiledevice3",
+        "pmd-pytcp",
+        "pmd-net-addr",
+        "pmd-net-proto",
+        "qh3",
+        "cryptography",
+        "pytun-pmd3",
+        "sslpsk-pmd3",
+        "developer_disk_image",
+        "pywin32",
+    ):
+        dist = metadata.distribution(name)
+        directory = target / "licenses" / name
+        for item in dist.files or []:
+            if ".." in item.parts or item.is_absolute():
+                continue
+            if any(
+                part.lower().startswith(("license", "copying", "notice")) for part in item.parts
+            ):
+                source = Path(dist.locate_file(item))
+                if source.is_file():
+                    destination = directory / Path(*item.parts)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, destination)
+        if name in {"pymobiledevice3", "pmd-pytcp"}:
+            directory.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(
+                directory / "upstream-python-sources.zip", "w", zipfile.ZIP_DEFLATED
+            ) as archive:
+                for item in dist.files or []:
+                    if ".." not in item.parts and not item.is_absolute() and item.suffix == ".py":
+                        source = Path(dist.locate_file(item))
+                        if source.is_file():
+                            archive.write(source, str(item))
 
 
 def find_compiler() -> Path:
@@ -63,6 +104,7 @@ def main() -> int:
         raise SystemExit("请先运行 scripts/prepare_ios_resources.py --source <本地 VRun 目录>。")
     if (ROOT / "location.md").is_file():
         shutil.copy2(ROOT / "location.md", usb_resources / "location.md")
+    collect_ios17_notices(usb_resources)
     icon = build / "app.ico"
     make_icon(icon)
     from PyInstaller.utils.win32.versioninfo import (
@@ -140,6 +182,28 @@ def main() -> int:
         "PySide6.QtWebEngineWidgets",
         "--exclude-module",
         "pytest",
+        "--exclude-module",
+        "IPython",
+        "--exclude-module",
+        "av",
+        "--hidden-import",
+        "win32security",
+        "--hidden-import",
+        "win32timezone",
+        "--collect-data",
+        "pymobiledevice3",
+        "--recursive-copy-metadata",
+        "pymobiledevice3",
+        "--copy-metadata",
+        "developer_disk_image",
+        "--collect-submodules",
+        "pmd_pytcp",
+        "--collect-data",
+        "pytun_pmd3",
+        "--collect-binaries",
+        "pytun_pmd3",
+        "--collect-binaries",
+        "sslpsk_pmd3",
     ]
     for source, destination in (
         (ROOT / "config.toml", "."),

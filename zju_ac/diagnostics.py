@@ -52,6 +52,7 @@ EVENTS = {
     "ios_started",
     "ios_finished",
     "ios_error",
+    "ios_detected",
 }
 CHANNELS = {"profile", "discovery", "detail", "timetable", "own_status", "number", "gps"}
 OUTCOMES = {"success", "failure", "pending"}

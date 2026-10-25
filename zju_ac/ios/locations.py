@@ -1,7 +1,11 @@
 """User-owned longitude/latitude presets and explicit coordinate conversion."""
 
+import copy
+import hashlib
 import math
 import re
+import shutil
+import sys
 from pathlib import Path
 
 from ..errors import ProtocolError
@@ -61,3 +65,44 @@ def load_locations(path: Path) -> list[dict]:
             }
         )
     return results
+
+
+def locations_file(directory: Path) -> Path:
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parents[2] / "location.md"
+    path = directory / "ios/location.md"
+    if not path.exists():
+        seed = Path(sys._MEIPASS) / "ios-resources/location.md"
+        if seed.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(seed, path)
+    return path
+
+
+def merge_presets(data: dict, path: Path) -> dict:
+    """Add GCJ-02 presets as WGS84 choices; never pick a location for the user."""
+    if not path.is_file():
+        return data
+    presets = load_locations(path)
+    result = copy.deepcopy(data)
+    gps = result.setdefault("gps", {})
+    if not isinstance(gps, dict):
+        return data
+    locations = gps.setdefault("locations", {})
+    if not isinstance(locations, dict):
+        return data
+    for key in list(locations):
+        if key.startswith("md_"):
+            del locations[key]
+    for item in presets:
+        key = "md_" + hashlib.sha256(item["name"].encode("utf-8")).hexdigest()[:16]
+        point = coordinates(item["longitude"], item["latitude"], "gcj02")
+        locations[key] = {
+            "name": item["name"],
+            "latitude": point.latitude,
+            "longitude": point.longitude,
+        }
+    selected = gps.get("location", "")
+    if isinstance(selected, str) and selected.startswith("md_") and selected not in locations:
+        gps["location"] = ""
+    return result
