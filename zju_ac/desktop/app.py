@@ -9,6 +9,10 @@ from pathlib import Path
 
 def main() -> int:
     multiprocessing.freeze_support()
+    if "--install-apple-drivers" in sys.argv:
+        from ..ios.drivers import main as install_drivers
+
+        return install_drivers()
     if "--worker-smoke-test" in sys.argv:
         from .worker import smoke_test
 
@@ -26,6 +30,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
     from .bridge import DesktopBridge
+    from .ios import IosController
 
     QApplication.setAttribute(Qt.AA_DisableShaderDiskCache)
     app = QApplication([sys.argv[0]])
@@ -72,7 +77,9 @@ def main() -> int:
         )
         return 1
     engine = QQmlApplicationEngine()
+    ios = IosController(directory, app)
     engine.rootContext().setContextProperty("backend", bridge)
+    engine.rootContext().setContextProperty("iosBackend", ios)
     engine.load(QUrl.fromLocalFile(str(root / "qml/Main.qml")))
     if not engine.rootObjects():
         bridge.shutdown()
@@ -125,8 +132,15 @@ def main() -> int:
 
     bridge.notification.connect(notify)
     bridge.hideRequested.connect(window.hide)
-    bridge.quitReady.connect(app.quit)
+    bridge.quitReady.connect(ios.requestShutdown)
+    ios.shutdownFinished.connect(app.quit)
+    ios.restoreFailed.connect(
+        lambda: QMessageBox.warning(
+            None, "ZJU-AC · USB 定位", "未能恢复手机真实定位。请重新连接并恢复定位，或重启手机。"
+        )
+    )
     app.aboutToQuit.connect(bridge.shutdown)
+    app.aboutToQuit.connect(ios.finalize)
     window.show()
     if smoke:
         bridge._dark = False
@@ -149,6 +163,13 @@ def main() -> int:
 
         def capture_compact_bottom():
             window.grabWindow().save(str(directory / "desktop-compact-bottom.png"))
+            window.setWidth(1040)
+            window.setHeight(720)
+            window.setProperty("page", 3)
+            QTimer.singleShot(300, capture_ios)
+
+        def capture_ios():
+            window.grabWindow().save(str(directory / "desktop-ios.png"))
             app.quit()
 
         def capture_login():

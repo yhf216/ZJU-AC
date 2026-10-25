@@ -49,6 +49,9 @@ EVENTS = {
     "verification_started",
     "notification_requested",
     "notification_dispatched",
+    "ios_started",
+    "ios_finished",
+    "ios_error",
 }
 CHANNELS = {"profile", "discovery", "detail", "timetable", "own_status", "number", "gps"}
 OUTCOMES = {"success", "failure", "pending"}
@@ -92,10 +95,13 @@ class Recorder:
         status: str | None = None,
         stage: str | None = None,
         action: str | None = None,
+        operation: str | None = None,
     ) -> None:
         if event not in EVENTS:
             return
         data = {"time": datetime.now(UTC).isoformat(), "event": event, "version": __version__}
+        if operation in {"scan", "apply", "reset", "drivers"}:
+            data["operation"] = operation
         if activity is not None:
             data["activity"] = hashlib.sha256((self.salt + activity).encode()).hexdigest()[:12]
         for key, value in (

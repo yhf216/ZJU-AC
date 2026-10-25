@@ -69,6 +69,16 @@ def test_own_status_diagnostics_keep_only_allowlisted_states_and_sources(recorde
     assert "source" not in entries[1]
 
 
+def test_usb_diagnostics_never_log_unrecognized_operation_or_exception_values(recorder):
+    diagnostics.record("ios_started", operation="apply")
+    diagnostics.record(
+        "ios_error", operation="private-device-serial", error=RuntimeError("private-coordinates")
+    )
+    text = recorder.path.read_text("utf-8")
+    assert "private" not in text
+    assert json.loads(text.splitlines()[0])["operation"] == "apply"
+
+
 def test_bundle_exports_only_diagnostics_and_minimal_environment(recorder):
     diagnostics.record("code_read", activity="42", attempt=1)
     (recorder.directory / "config.toml").write_text("private-password", encoding="utf-8")

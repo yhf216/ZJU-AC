@@ -25,6 +25,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "appledrivers"; Description: "Install Apple USB components (Internet and administrator approval required)"; Flags: unchecked
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -37,4 +38,5 @@ Name: "{group}\ZJU-AC"; Filename: "{app}\ZJU-AC.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\ZJU-AC"; Filename: "{app}\ZJU-AC.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\ZJU-AC.exe"; Parameters: "--install-apple-drivers"; Verb: "runas"; Flags: shellexec waituntilterminated; Tasks: appledrivers
 Filename: "{app}\ZJU-AC.exe"; Description: "Launch ZJU-AC"; Flags: nowait postinstall skipifsilent

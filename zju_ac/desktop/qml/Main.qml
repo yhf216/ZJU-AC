@@ -13,6 +13,7 @@ ApplicationWindow {
     property alias theme: colors
     property int page: 0
     property var draft: ({})
+    property var iosExtension: typeof iosBackend === "undefined" ? null : iosBackend
     Theme { id: colors; dark: backend.state.dark }
     footer: Rectangle {
         visible: backend.state.message.length > 0
@@ -21,6 +22,7 @@ ApplicationWindow {
         Text { anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; verticalAlignment: Text.AlignVCenter; text: backend.state.message; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.accent; font.pixelSize: 11 }
     }
     onClosing: function(close) { close.accepted = false; backend.closeWindow() }
+    onPageChanged: Qt.callLater(function() { mainScroll.contentItem.contentY = 0 })
     Component.onCompleted: draft = Object.assign({}, backend.preferences)
     Connections {
         target: backend
@@ -45,9 +47,9 @@ ApplicationWindow {
                 Text { text: "ZJU-AC"; font.pixelSize: 17; font.weight: Font.Bold; color: theme.text }
             }
             Text { text: "让日常，有条不紊。"; color: theme.muted; font.pixelSize: 11; Layout.topMargin: 8 }
-            Text { text: "WORKSPACE"; color: theme.muted; font.pixelSize: 10; font.letterSpacing: 1.5; Layout.topMargin: 46; Layout.bottomMargin: 8 }
+            Text { text: "WORKSPACE"; color: theme.muted; font.pixelSize: 10; font.letterSpacing: 1.5; Layout.topMargin: root.height < 600 ? 16 : 46; Layout.bottomMargin: 8 }
             Repeater {
-                model: [{name: "概览", number: "01"}, {name: "运行记录", number: "02"}, {name: "偏好设置", number: "03"}]
+                model: [{name: "概览", number: "01"}, {name: "运行记录", number: "02"}, {name: "偏好设置", number: "03"}, {name: "USB 定位", number: "04"}]
                 delegate: Button {
                     required property var modelData
                     required property int index
@@ -95,7 +97,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout { spacing: 5
-                Text { text: ["概览", "运行记录", "偏好设置"][root.page]; color: theme.text; font.pixelSize: 26; font.weight: Font.DemiBold }
+                Text { text: ["概览", "运行记录", "偏好设置", "USB 定位"][root.page]; color: theme.text; font.pixelSize: 26; font.weight: Font.DemiBold }
                 Text { text: backend.state.date + "    /    YOUR DAILY SPACE"; color: theme.muted; font.pixelSize: 10; font.letterSpacing: 0.8 }
                 Text { objectName: "currentAccount"; visible: backend.state.account.length > 0; text: "已登录学号：" + backend.state.account; textFormat: Text.PlainText; color: theme.accent; font.pixelSize: 11 }
             }
@@ -425,6 +427,12 @@ ApplicationWindow {
             }
         }
 
+        Loader {
+            Layout.fillWidth: true
+            active: root.page === 3 && root.iosExtension !== null
+            visible: root.page === 3
+            sourceComponent: Component { IosPage { controller: root.iosExtension } }
+        }
     }
     }
 

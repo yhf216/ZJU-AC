@@ -58,6 +58,11 @@ def main() -> int:
     compiler = find_compiler()
     build = ROOT / "build/windows"
     build.mkdir(parents=True, exist_ok=True)
+    usb_resources = ROOT / "build/ios-resources"
+    if not (usb_resources / "manifest.json").is_file():
+        raise SystemExit("请先运行 scripts/prepare_ios_resources.py --source <本地 VRun 目录>。")
+    if (ROOT / "location.md").is_file():
+        shutil.copy2(ROOT / "location.md", usb_resources / "location.md")
     icon = build / "app.ico"
     make_icon(icon)
     from PyInstaller.utils.win32.versioninfo import (
@@ -140,6 +145,7 @@ def main() -> int:
         (ROOT / "config.toml", "."),
         (ROOT / "zju_ac/desktop/qml", "zju_ac/desktop/qml"),
         (ROOT / "zju_ac/desktop/assets", "zju_ac/desktop/assets"),
+        (ROOT / "build/ios-resources", "ios-resources"),
     ):
         command += ["--add-data", f"{source}{os.pathsep}{destination}"]
     command.append(str(ROOT / "scripts/desktop_entry.py"))
