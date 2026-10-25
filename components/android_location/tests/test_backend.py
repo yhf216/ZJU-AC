@@ -3,7 +3,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from components.android_location.backend import Adb, Backend, DeviceError, parse_mode
+from components.android_location.backend import (
+    Adb,
+    Backend,
+    DeviceError,
+    has_mock_provider,
+    parse_mode,
+    parse_usb_serials,
+)
 from components.android_location.presets import point
 from components.android_location.runtime import Diagnostics, settings
 
@@ -194,3 +201,69 @@ def test_gcj_conversion_and_settings_are_standalone(tmp_path):
 def test_permission_snapshot_recognizes_default_without_erasing_prior_denial():
     assert parse_mode("No operations.") == "default"
     assert parse_mode("Uid mode: MOCK_LOCATION: ignore") == "ignore"
+    assert parse_mode("No operations.\nDefault mode: deny") == "default"
+
+
+def test_structured_usb_identity_does_not_accept_socket_transport():
+    text = (
+        'device {\n  serial: "PHONE_A"\n  state: DEVICE\n  connection_type: USB\n}\n'
+        'device {\n  serial: "NETWORK_B"\n  state: DEVICE\n  connection_type: SOCKET\n}\n'
+        'device {\n  serial: "UNVERIFIED_C"\n  state: DEVICE\n}\n'
+    )
+    assert parse_usb_serials(text) == {"PHONE_A"}
+
+
+def test_windows_unknown_devpath_uses_structured_usb_transport(tmp_path):
+    adb = Adb(tmp_path, tmp_path, {"adb_port": 5039, "command_timeout": 10})
+    adb.run = Mock(
+        side_effect=[
+            "List of devices attached\nPHONE_A device model:Redmi\nNETWORK_B device model:Other\n",
+            "unknown\n",
+            "unknown\n",
+        ]
+    )
+    adb.usb_serials = Mock(return_value={"PHONE_A"})
+    assert adb.devices() == [{"serial": "PHONE_A", "name": "Redmi", "state": "device"}]
+    adb.usb_serials.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "command,output,accepted",
+    [
+        (("shell", "cmd", "location", "help"), HELP, True),
+        (
+            ("shell", "cmd", "location", "help"),
+            HELP + "\nException occurred while executing",
+            False,
+        ),
+        (("shell", "cmd", "location", "providers", "add-test-provider", "gps"), HELP, False),
+    ],
+)
+def test_only_valid_read_only_location_help_can_return_255(
+    tmp_path, monkeypatch, command, output, accepted
+):
+    process = Mock(returncode=255)
+    process.communicate.return_value = (output.encode(), b"")
+    process.poll.return_value = 255
+    monkeypatch.setattr(
+        "components.android_location.backend.subprocess.Popen", Mock(return_value=process)
+    )
+    adb = Adb(tmp_path, tmp_path, {"adb_port": 5039, "command_timeout": 10})
+    adb.verified = True
+    if accepted:
+        assert adb.run("-s", SERIAL, *command) == output
+    else:
+        with pytest.raises(DeviceError):
+            adb.run("-s", SERIAL, *command)
+
+
+def test_mock_provider_history_does_not_block_a_new_session():
+    history = (
+        "  gps provider:\n    identity=1000/android\n"
+        "  Event Log:\n"
+        "    10-25 20:00:00: gps provider added mock provider override\n"
+        "    10-25 20:00:02: gps provider removed mock provider override\n"
+    )
+    assert not has_mock_provider(history)
+    assert has_mock_provider("  gps provider:\n    last mock location=null\n" + history)
+    assert has_mock_provider("    mock provider:\n")

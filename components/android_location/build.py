@@ -30,7 +30,11 @@ def prepare_resources(archive=None):
             if Path(name).name != name:
                 raise ValueError("Invalid ADB resource name")
             content = bundle.read("platform-tools/" + name)
-            (target / name).write_bytes(content)
+            destination = target / name
+            # Windows locks a running adb.exe. Identical verified resources do
+            # not need replacement when rebuilding during a debugging session.
+            if not destination.is_file() or destination.read_bytes() != content:
+                destination.write_bytes(content)
             checksums[name] = hashlib.sha256(content).hexdigest()
     (target / "manifest.json").write_text(
         json.dumps(

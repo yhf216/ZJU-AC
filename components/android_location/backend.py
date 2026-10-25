@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -37,6 +38,24 @@ def parse_mode(output):
     if re.search(r"No operations|No ops", output, re.I):
         return "default"
     raise DeviceError("无法确认模拟定位权限的原状态，未修改设备。")
+
+
+def parse_usb_serials(text):
+    """Read USB identities from ADB's text protobuf without treating sockets as USB."""
+    result = set()
+    for block in re.findall(r"(?ms)^device \{\s*\n(.*?)^\}", text):
+        if not re.search(r"(?m)^\s*connection_type:\s*USB\s*$", block):
+            continue
+        match = re.search(r'(?m)^\s*serial:\s*"([A-Za-z0-9_-]{1,128})"\s*$', block)
+        if match:
+            result.add(match[1])
+    return result
+
+
+def has_mock_provider(dump):
+    # Location history also contains "added/removed mock provider override".
+    # Only current provider dump fields indicate a still-active mock provider.
+    return bool(re.search(r"(?im)^\s*(?:last mock location\s*=|mock provider\s*:\s*$)", dump))
 
 
 class Adb:
@@ -104,7 +123,14 @@ class Adb:
                 process.communicate(timeout=3)
         output = out.decode("utf-8", "replace")
         combined = output + err.decode("utf-8", "replace")
-        if process.returncode or re.search(
+        # Some vendor LocationShellCommand implementations return 255 for help.
+        # Accept only this exact read-only command with its expected usage text.
+        valid_help = (
+            args[-4:] == ("shell", "cmd", "location", "help")
+            and process.returncode == 255
+            and all(name in output for name in ("add-test-provider", "set-test-provider-location"))
+        )
+        if (process.returncode and not valid_help) or re.search(
             r"(?im)^\s*(error:|exception|java\.|securityexception)", combined
         ):
             if "unauthorized" in combined.lower():
@@ -121,8 +147,40 @@ class Adb:
         # Only the separate configured port; never terminate the default 5037 server.
         self.run("kill-server")
 
+    def usb_serials(self):
+        # Modern Windows libadbusb reports get-devpath="unknown". The structured
+        # device snapshot still supplies an explicit USB/SOCKET connection type.
+        service = b"host:track-devices-proto-text"
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", self.settings["adb_port"]),
+                timeout=self.settings["command_timeout"],
+            ) as connection:
+
+                def read(size):
+                    data = bytearray()
+                    while len(data) < size:
+                        if self.cancel.is_set():
+                            raise OSError("Cancelled")
+                        chunk = connection.recv(size - len(data))
+                        if not chunk:
+                            raise OSError("Truncated ADB snapshot")
+                        data.extend(chunk)
+                    return bytes(data)
+
+                connection.sendall(f"{len(service):04x}".encode("ascii") + service)
+                if read(4) != b"OKAY":
+                    raise OSError("ADB snapshot unavailable")
+                size = int(read(4), 16)
+                if size > 1024 * 1024:
+                    raise ValueError("ADB snapshot too large")
+                return parse_usb_serials(read(size).decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DeviceError("无法确认 USB 连接类型，请重新检测设备。") from exc
+
     def devices(self):
         result = []
+        structured_usb = None
         for line in self.run("devices", "-l").splitlines():
             parts = line.split()
             if len(parts) < 2 or parts[1] not in {"device", "unauthorized", "offline"}:
@@ -138,7 +196,12 @@ class Adb:
                     path = self.run("-s", target, "get-devpath").strip()
                 except DeviceError:
                     continue  # One unplugged device must not hide the others.
-                if not path.startswith("usb:"):
+                if path == "unknown":
+                    if structured_usb is None:
+                        structured_usb = self.usb_serials()
+                    if target not in structured_usb:
+                        continue
+                elif not path.startswith("usb:"):
                     continue
             model = next(
                 (p[6:].replace("_", " ") for p in parts[2:] if p.startswith("model:")), "Android"
@@ -207,7 +270,7 @@ class Backend:
         if self.adb.shell(target, "cmd", "location", "is-location-enabled").strip() != "true":
             raise DeviceError("请先在手机上开启系统位置信息。")
         dump = self.adb.shell(target, "dumpsys", "location")
-        if re.search(r"last mock location|mock provider|isMock=true", dump, re.I):
+        if has_mock_provider(dump):
             raise DeviceError("检测到其他模拟定位，请先在原应用中停止并恢复定位。")
         uid = self.adb.shell(target, "id", "-u").strip()
         if not re.fullmatch(r"\d{1,8}", uid):
