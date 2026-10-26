@@ -24,6 +24,7 @@ class Worker(QThread):
         self.last_scan_error = ""
 
     def publish(self, message, busy=False):
+        health = getattr(self.backend, "health", {})
         self.snapshot.emit(
             {
                 "devices": self.devices,
@@ -32,6 +33,7 @@ class Worker(QThread):
                 "blocked": self.backend.blocked,
                 "busy": busy,
                 "message": message,
+                "health": health if isinstance(health, dict) else {},
             }
         )
 
@@ -44,6 +46,7 @@ class Worker(QThread):
 
     def run(self):
         next_scan = next_update = 0.0
+        last_reported = 0.0
         message = "等待手机连接，请开启 USB 调试并确认授权。"
         if self.backend.recovery:
             message = "发现未完成的恢复记录，请连接原手机后点击恢复定位。"
@@ -62,7 +65,7 @@ class Worker(QThread):
                 try:
                     if operation == "apply":
                         self.backend.apply(*arguments)
-                        message = "正在持续更新测试位置。退出或拔线前，请先恢复定位。"
+                        message = "系统定位源回读通过，正在持续更新。请在目标应用中核对实际效果。"
                         next_update = time.monotonic() + self.config["update_interval"]
                     elif operation == "restore":
                         self.backend.restore()
@@ -71,9 +74,13 @@ class Worker(QThread):
                         next_scan = 0
                     elif operation == "close":
                         self.backend.restore()
-                    self.diagnostics.record(operation + "_success")
+                    self.diagnostics.record(
+                        operation + "_success", health=getattr(self.backend, "health", None)
+                    )
                 except Exception as exc:
-                    self.diagnostics.record(operation + "_error", exc)
+                    self.diagnostics.record(
+                        operation + "_error", exc, health=getattr(self.backend, "health", None)
+                    )
                     message = (
                         str(exc)
                         if isinstance(exc, (DeviceError, ValueError))
@@ -91,9 +98,20 @@ class Worker(QThread):
                 next_update = now + self.config["update_interval"]
                 try:
                     self.backend.tick()
+                    verified_at = getattr(self.backend, "last_verified", 0.0)
+                    if isinstance(verified_at, (int, float)) and verified_at > last_reported:
+                        self.diagnostics.record("location_verified", health=self.backend.health)
+                        last_reported = verified_at
+                        self.publish(message)
                 except Exception as exc:
-                    self.diagnostics.record("update_error", exc)
-                    message = "位置更新中断。请连接原手机，点击恢复定位后再应用。"
+                    self.diagnostics.record(
+                        "update_error", exc, health=getattr(self.backend, "health", None)
+                    )
+                    message = (
+                        str(exc)
+                        if isinstance(exc, DeviceError)
+                        else "位置更新中断，请连接原手机并恢复定位。"
+                    )
                     self.publish(message)
             if now >= next_scan:
                 next_scan = now + self.config["scan_interval"]
@@ -146,6 +164,7 @@ class Controller(QObject):
             "blocked": False,
             "message": "准备就绪",
             "selectedIndex": -1,
+            "health": {},
         }
         self.presets_path = presets_path or directory / "location.md"
         self._locations = []

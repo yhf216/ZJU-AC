@@ -1,6 +1,10 @@
 # 主程序 Android USB 定位参数，UTF-8。
-update_interval = 2.0
+update_interval = 1.0
 scan_interval = 5.0
 command_timeout = 10.0
 # 独立 ADB 服务端口，不结束其他软件使用的 5037 服务。
 adb_port = 5039
+# 同时覆盖设备现有的融合定位源；不隐藏系统的模拟定位标记。
+cover_fused = true
+# 每隔数秒回读定位源；失败时暂停写入并保留恢复记录。
+verify_interval = 5.0

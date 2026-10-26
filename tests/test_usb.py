@@ -126,9 +126,13 @@ def test_unified_qml_defaults_to_iphone_and_switches_to_missing_android(usb, tmp
     window.show()
     app.processEvents()
     assert window.findChild(QObject, "usbPlatform").property("currentIndex") == 0
+    notice = window.findChild(QObject, "androidSupportNotice")
+    assert not notice.property("visible")
     controller.selectPlatform(1)
     app.processEvents()
     assert window.findChild(QObject, "usbPlatform").property("currentIndex") == 1
+    assert notice.property("visible")
+    assert "尚未完全支持" in notice.property("text")
     assert not window.findChild(QObject, "iosApply").property("enabled")
     assert not warnings
     window.hide()

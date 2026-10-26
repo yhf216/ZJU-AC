@@ -27,6 +27,15 @@ ColumnLayout {
                 onActivated: page.controller.selectPlatform(currentIndex)
             }
             Text { Layout.fillWidth: true; text: "选择手机类型后检测设备；安装对应 USB 驱动与支持工具后即可使用。切换类型前请先恢复定位。"; color: page.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap }
+            Text {
+                objectName: "androidSupportNotice"
+                Layout.fillWidth: true
+                visible: page.androidMode
+                text: "安卓系统尚未完全支持（实验性）。部分小米 / HyperOS 和地图应用可能忽略模拟位置或回到真实位置，系统回读通过也不代表目标应用已采用。"
+                color: page.theme.danger
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
         }
     }
 
@@ -45,6 +54,17 @@ ColumnLayout {
                 ZButton { text: page.controller.state.available === false ? "检查支持工具" : "检测设备"; enabled: !page.controller.state.busy && !page.controller.state.driverInstalling; onClicked: page.controller.scan() }
             }
             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: page.controller.state.status + " · " + page.controller.state.message; wrapMode: Text.Wrap; color: page.theme.accent; font.pixelSize: 12 }
+            Text {
+                objectName: "androidReadback"
+                Layout.fillWidth: true
+                visible: page.androidMode && page.controller.state.active === true
+                text: page.controller.state.health && page.controller.state.health.verified === true
+                    ? "系统定位源回读通过：" + (page.controller.state.health.providers || []).join(" / ") + " · 持续复核中"
+                    : "系统定位源尚未核验通过，请查看状态提示；不要据此判断地图已生效。"
+                wrapMode: Text.Wrap
+                color: page.theme.muted
+                font.pixelSize: 11
+            }
         }
     }
 

@@ -62,6 +62,10 @@ class UsbController(QObject):
                 "selectedIndex": raw.get("selectedIndex", -1),
                 "status": "待恢复"
                 if raw.get("recovery")
+                else "系统已核验"
+                if raw.get("active") and raw.get("health", {}).get("verified")
+                else "待核验"
+                if raw.get("active")
                 else "已就绪"
                 if raw.get("devices")
                 else "等待连接"

@@ -8,6 +8,7 @@ from zju_ac.android.backend import (
     Backend,
     DeviceError,
     has_mock_provider,
+    mock_positions,
     parse_mode,
     parse_usb_serials,
 )
@@ -21,7 +22,9 @@ HELP = "add-test-provider remove-test-provider set-test-provider-enabled set-tes
 @pytest.fixture
 def simulated(tmp_path):
     adb = Mock()
+    adb.settings = {"cover_fused": False, "verify_interval": 5.0}
     adb.devices.return_value = [{"serial": SERIAL, "state": "device"}]
+    mocked = {}
 
     def shell(target, *args):
         assert target == SERIAL
@@ -33,6 +36,23 @@ def simulated(tmp_path):
             return "2000"
         if args == ("appops", "get", "2000", "android:mock_location"):
             return "MOCK_LOCATION: deny; time=+1h"
+        if args == ("dumpsys", "location"):
+            result = "gps provider:\nnetwork provider:\nfused provider:\n"
+            for provider, position in mocked.items():
+                if position is None:
+                    result += "  last mock location=null\n"
+                else:
+                    lat, lon = position
+                    result += f"  last mock location=Location[{provider} {lat},{lon}]\n"
+            return result
+        if args[:3] == ("cmd", "location", "providers"):
+            operation, provider = args[3:5]
+            if operation == "add-test-provider":
+                mocked[provider] = None
+            elif operation == "remove-test-provider":
+                mocked.pop(provider, None)
+            elif operation == "set-test-provider-location":
+                mocked[provider] = tuple(map(float, args[6].split(",")))
         return ""
 
     adb.shell.side_effect = shell
@@ -59,7 +79,7 @@ def test_apply_updates_two_providers_in_latitude_longitude_order_and_restores(si
         )
     adb.shell.reset_mock()
     backend.tick()
-    assert adb.shell.call_count == 2
+    assert sum("set-test-provider-location" in c.args for c in adb.shell.call_args_list) == 2
     backend.restore()
     adb.shell.assert_any_call(SERIAL, "appops", "set", "2000", "android:mock_location", "deny")
     assert backend.session is None
@@ -265,3 +285,183 @@ def test_mock_provider_history_does_not_block_a_new_session():
     assert not has_mock_provider(history)
     assert has_mock_provider("  gps provider:\n    last mock location=null\n" + history)
     assert has_mock_provider("    mock provider:\n")
+
+
+def test_fused_provider_is_covered_verified_and_removed(simulated):
+    backend, adb = simulated
+    adb.settings["cover_fused"] = True
+    backend.apply(SERIAL, 120.1, 30.2)
+    assert backend.session["providers"] == ["gps", "network", "fused"]
+    assert backend.health["verified"]
+    backend.restore()
+    adb.shell.assert_any_call(
+        SERIAL, "cmd", "location", "providers", "remove-test-provider", "fused"
+    )
+
+
+def test_readback_detects_a_missing_provider_after_updates(simulated):
+    backend, adb = simulated
+    backend.apply(SERIAL, 120.1, 30.2)
+    original = adb.shell.side_effect
+
+    def changed(target, *args):
+        value = original(target, *args)
+        if args == ("dumpsys", "location"):
+            return value.replace("Location[network", "Location[other")
+        return value
+
+    adb.shell.side_effect = changed
+    backend.last_verified = 0.0
+    with pytest.raises(DeviceError, match="回读"):
+        backend.tick()
+    assert backend.recovery and not backend.health["verified"]
+    assert backend.path.is_file()
+    backend.restore()
+
+
+def test_existing_configuration_gets_new_options_without_resetting_user_values(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        "update_interval=3.0\nscan_interval=7.0\ncommand_timeout=9.0\nadb_port=5041\n", "utf-8"
+    )
+    config = settings(tmp_path)
+    assert config["update_interval"] == 3.0
+    assert config["adb_port"] == 5041
+    assert config["cover_fused"] is True
+    assert config["verify_interval"] == 5.0
+
+
+def test_successful_shell_exit_without_location_change_is_not_reported_as_success(simulated):
+    backend, adb = simulated
+    original = adb.shell.side_effect
+
+    def ignored(target, *args):
+        if "set-test-provider-location" in args:
+            return ""
+        return original(target, *args)
+
+    adb.shell.side_effect = ignored
+    with pytest.raises(DeviceError, match="回读"):
+        backend.apply(SERIAL, 120.1, 30.2)
+    assert backend.session is None
+    assert not backend.path.exists()
+    assert not backend.health["verified"]
+    assert backend.health["reason"] == "missing_readback"
+
+
+def test_drift_is_detected_before_next_write_conceals_it(simulated, monkeypatch):
+    backend, adb = simulated
+    backend.apply(SERIAL, 120.1, 30.2)
+    original = adb.shell.side_effect
+
+    def drifted(target, *args):
+        output = original(target, *args)
+        if args == ("dumpsys", "location"):
+            return output.replace("120.1", "121.1")
+        return output
+
+    adb.shell.side_effect = drifted
+    monkeypatch.setattr("zju_ac.android.backend.time.monotonic", lambda: backend.last_verified + 6)
+    adb.shell.reset_mock()
+    with pytest.raises(DeviceError, match="暂停"):
+        backend.tick()
+    assert backend.health["reason"] == "drift"
+    assert not any("set-test-provider-location" in c.args for c in adb.shell.call_args_list)
+    backend.tick()  # Recovery never resumes writes automatically.
+    assert not any("set-test-provider-location" in c.args for c in adb.shell.call_args_list)
+
+
+def test_location_switch_disabled_during_session_is_not_healthy(simulated):
+    backend, adb = simulated
+    backend.apply(SERIAL, 120, 30)
+    original = adb.shell.side_effect
+    adb.shell.side_effect = lambda target, *args: (
+        "false" if args == ("cmd", "location", "is-location-enabled") else original(target, *args)
+    )
+    backend.last_verified = 0
+    with pytest.raises(DeviceError):
+        backend.tick()
+    assert backend.health["reason"] == "location_disabled"
+    assert backend.recovery
+
+
+def test_missing_fused_source_is_not_created(simulated):
+    backend, adb = simulated
+    adb.settings["cover_fused"] = True
+    original = adb.shell.side_effect
+    adb.shell.side_effect = lambda target, *args: original(target, *args).replace(
+        "fused provider:", ""
+    )
+    backend.apply(SERIAL, 120, 30)
+    assert backend.session["providers"] == ["gps", "network"]
+
+
+def test_fused_session_survives_restart_and_restores_without_replaying_coordinates(
+    simulated, tmp_path
+):
+    backend, adb = simulated
+    adb.settings["cover_fused"] = True
+    backend.apply(SERIAL, 120, 30)
+    restarted = Backend(adb, tmp_path)
+    assert restarted.recovery
+    assert restarted.position is None
+    restarted.restore()
+    assert not backend.path.exists()
+    assert restarted.session is None
+
+
+def test_provider_categories_match_android_gps_and_network_capabilities(simulated):
+    backend, adb = simulated
+    original = adb.shell.side_effect
+    adb.shell.side_effect = lambda target, *args: (
+        HELP + " --accuracy --powerRequirement"
+        if args == ("cmd", "location", "help")
+        else original(target, *args)
+    )
+    backend.apply(SERIAL, 120, 30)
+    calls = [c.args for c in adb.shell.call_args_list if "add-test-provider" in c.args]
+    gps, network = calls
+    assert gps[-4:] == ("--accuracy", "1", "--powerRequirement", "3")
+    assert network[-4:] == ("--accuracy", "2", "--powerRequirement", "1")
+
+
+def test_parser_ignores_history_and_accepts_negative_coordinates():
+    dump = (
+        "  last mock location=Location[gps -30.2,-120.1 hAcc=10 et=+1d mock]\n"
+        "  10-26 last mock location=Location[network 30.2,120.1]\n"
+        "  last location=Location[fused 30.2,120.1]\n"
+    )
+    assert mock_positions(dump) == {"gps": (-120.1, -30.2)}
+
+
+def test_config_migration_is_idempotent_and_keeps_root_keys_before_tables(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "update_interval=3.0\nscan_interval=7.0\ncommand_timeout=9.0\nadb_port=5041\n"
+        "[custom]\nnote='保留'\n",
+        "utf-8",
+    )
+    first = settings(tmp_path)
+    content = path.read_text("utf-8")
+    assert settings(tmp_path) == first
+    assert path.read_text("utf-8") == content
+    assert first["custom"]["note"] == "保留"
+
+
+def test_diagnostic_health_exports_only_whitelisted_evidence(tmp_path):
+    log = Diagnostics(tmp_path)
+    log.record(
+        "update_error",
+        DeviceError("SECRET"),
+        health={
+            "verified": False,
+            "providers": ["gps", "fused", "SECRET"],
+            "failed": ["fused", "SECRET"],
+            "reason": "drift",
+            "coordinates": "SECRET",
+        },
+    )
+    event = json.loads(log.path.read_text("utf-8"))
+    assert event["providers"] == ["gps", "fused"]
+    assert event["failed"] == ["fused"]
+    assert event["reason"] == "drift"
+    assert "SECRET" not in log.path.read_text("utf-8")

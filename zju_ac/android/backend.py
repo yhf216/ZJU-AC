@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 MODES = {"allow", "deny", "ignore", "default", "foreground"}
-PROVIDERS = ("gps", "network")
+PROVIDERS = ("gps", "network", "fused")
 
 
 class DeviceError(Exception):
@@ -56,6 +56,17 @@ def has_mock_provider(dump):
     # Location history also contains "added/removed mock provider override".
     # Only current provider dump fields indicate a still-active mock provider.
     return bool(re.search(r"(?im)^\s*(?:last mock location\s*=|mock provider\s*:\s*$)", dump))
+
+
+def mock_positions(dump):
+    return {
+        name: (float(lon), float(lat))
+        for name, lat, lon in re.findall(
+            r"(?m)^\s*last mock location\s*=\s*Location\[(gps|network|fused)\s+"
+            r"(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)",
+            dump,
+        )
+    }
 
 
 class Adb:
@@ -218,6 +229,10 @@ class Backend:
         self.position = None
         self.recovery = False
         self.blocked = False
+        options = getattr(adb, "settings", {})
+        self.options = options if isinstance(options, dict) else {}
+        self.last_verified = 0.0
+        self.health = {"verified": False, "providers": []}
         if self.path.exists():
             try:
                 value = json.loads(self.path.read_text("utf-8"))
@@ -253,6 +268,7 @@ class Backend:
             if self.session["serial"] != target:
                 raise DeviceError("请先恢复当前手机，再切换设备。")
             self.position = position
+            self.last_verified = 0.0
             self.tick()
             return
         self._connected(target)
@@ -272,6 +288,9 @@ class Backend:
         dump = self.adb.shell(target, "dumpsys", "location")
         if has_mock_provider(dump):
             raise DeviceError("检测到其他模拟定位，请先在原应用中停止并恢复定位。")
+        providers = ["gps", "network"]
+        if self.options.get("cover_fused", True) and re.search(r"(?m)^\s*fused provider:", dump):
+            providers.append("fused")
         uid = self.adb.shell(target, "id", "-u").strip()
         if not re.fullmatch(r"\d{1,8}", uid):
             raise DeviceError("无法确认 ADB 的定位授权身份。")
@@ -280,12 +299,28 @@ class Backend:
         self._save()  # Journal precedes every potentially partial write.
         try:
             self.adb.shell(target, "appops", "set", uid, "android:mock_location", "allow")
-            for provider in PROVIDERS:
+            for provider in providers:
                 self.session["providers"].append(provider)
                 self._save()
-                flag = "--requiresSatellite" if provider == "gps" else "--requiresNetwork"
+                flags = {
+                    "gps": ["--requiresSatellite"],
+                    "network": ["--requiresNetwork"],
+                    "fused": [],
+                }
+                # Match the provider's Android accuracy/power category when the
+                # vendor shell advertises these options (1=fine, 2=coarse).
+                if "--accuracy" in help_text:
+                    flags[provider] += ["--accuracy", "2" if provider == "network" else "1"]
+                if "--powerRequirement" in help_text:
+                    flags[provider] += ["--powerRequirement", "3" if provider == "gps" else "1"]
                 self.adb.shell(
-                    target, "cmd", "location", "providers", "add-test-provider", provider, flag
+                    target,
+                    "cmd",
+                    "location",
+                    "providers",
+                    "add-test-provider",
+                    provider,
+                    *flags[provider],
                 )
                 self.adb.shell(
                     target,
@@ -297,13 +332,16 @@ class Backend:
                     "true",
                 )
             self.position = position
+            self.last_verified = 0.0
             self.tick()
         except Exception:
             self.recovery = True
+            failure = self.health.copy()
             try:
                 self.restore()
             except Exception:
                 pass  # Keep the journal and require explicit recovery after reconnect.
+            self.health = failure
             raise
 
     def tick(self):
@@ -311,6 +349,14 @@ class Backend:
             return
         longitude, latitude = self.position
         try:
+            due = (
+                not self.last_verified
+                or time.monotonic() - self.last_verified >= self.options.get("verify_interval", 5)
+            )
+            # Check the previous fix before overwriting it, so drift is not
+            # concealed by the next successful write.
+            if due and self.last_verified:
+                self.verify_position()
             for provider in self.session["providers"]:
                 self.adb.shell(
                     self.session["serial"],
@@ -324,9 +370,58 @@ class Backend:
                     "--accuracy",
                     "10",
                 )
+            if due:
+                self.verify_position()
         except Exception:
+            self.health["verified"] = False
+            self.health.setdefault("reason", "command_failed")
             self.recovery = True
             raise
+
+    def verify_position(self):
+        if not self.session or self.position is None:
+            return
+        enabled = (
+            self.adb.shell(self.session["serial"], "cmd", "location", "is-location-enabled").strip()
+            == "true"
+        )
+        dump = self.adb.shell(self.session["serial"], "dumpsys", "location")
+        positions = mock_positions(dump)
+        longitude, latitude = self.position
+        failed = [
+            name
+            for name in self.session["providers"]
+            if not enabled
+            or name not in positions
+            or abs(positions[name][0] - longitude) > 0.00001
+            or abs(positions[name][1] - latitude) > 0.00001
+        ]
+        self.health = {
+            "verified": not failed,
+            "providers": list(self.session["providers"]),
+            "failed": failed,
+        }
+        if failed:
+            self.health["reason"] = (
+                "location_disabled"
+                if not enabled
+                else "missing_readback"
+                if any(name not in positions for name in failed)
+                else "drift"
+            )
+            detail = {
+                "location_disabled": "系统定位开关已关闭",
+                "missing_readback": "缺少可核验的系统坐标",
+                "drift": "系统坐标偏离目标位置",
+            }[self.health["reason"]]
+            raise DeviceError(
+                "系统定位回读未通过（"
+                + ", ".join(failed)
+                + "）："
+                + detail
+                + "。已暂停更新；请查看恢复状态或导出诊断。"
+            )
+        self.last_verified = time.monotonic()
 
     def restore(self):
         if not self.session:
@@ -348,3 +443,5 @@ class Backend:
         )
         self.path.unlink(missing_ok=True)
         self.session, self.position, self.recovery = None, None, False
+        self.health = {"verified": False, "providers": []}
+        self.last_verified = 0.0
