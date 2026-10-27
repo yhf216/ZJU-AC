@@ -7,6 +7,8 @@ ColumnLayout {
     required property var controller
     property var theme: ApplicationWindow.window.theme
     readonly property bool androidMode: page.controller.state.platform === 1
+    // Automatic discovery must not disable editors and dismiss open menus.
+    readonly property bool controlsBusy: page.controller.state.busy && page.controller.state.backgroundScanning !== true
     spacing: 18
 
     Panel {
@@ -23,7 +25,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 model: ["iPhone", "Android · 小米 / Redmi 等"]
                 currentIndex: page.controller.state.platform || 0
-                enabled: !page.controller.state.busy && !page.controller.state.active && !page.controller.state.closing
+                enabled: !page.controlsBusy && !page.controller.state.active && !page.controller.state.closing
                 onActivated: page.controller.selectPlatform(currentIndex)
             }
             Text { Layout.fillWidth: true; text: "选择手机类型后检测设备；安装对应 USB 驱动与支持工具后即可使用。切换类型前请先恢复定位。"; color: page.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap }
@@ -50,7 +52,7 @@ ColumnLayout {
             Text { Layout.fillWidth: true; text: page.androidMode ? "开启 USB 调试并允许此电脑。小米部分系统还需开启 USB 调试（安全设置）和系统位置信息。" : "自动检测 USB 连接 · iOS 17+ 使用独立开发者通道，首次准备镜像可能需要联网"; wrapMode: Text.Wrap; color: page.theme.muted; font.pixelSize: 12 }
             RowLayout {
                 Layout.fillWidth: true; spacing: 10
-                ZCombo { id: device; objectName: "iosDevice"; Layout.fillWidth: true; model: page.controller.devices; textRole: "name"; currentIndex: page.controller.state.selectedIndex; onActivated: page.controller.selectDevice(currentIndex); enabled: !page.controller.state.busy; displayText: currentIndex >= 0 ? currentText : "等待设备 / 请选择设备" }
+                ZCombo { id: device; objectName: "iosDevice"; Layout.fillWidth: true; model: page.controller.devices; textRole: "name"; currentIndex: page.controller.state.selectedIndex; onActivated: page.controller.selectDevice(currentIndex); enabled: !page.controlsBusy; displayText: currentIndex >= 0 ? currentText : "等待设备 / 请选择设备" }
                 ZButton { text: page.controller.state.available === false ? "检查支持工具" : "检测设备"; enabled: !page.controller.state.busy && !page.controller.state.driverInstalling; onClicked: page.controller.scan() }
             }
             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: page.controller.state.status + " · " + page.controller.state.message; wrapMode: Text.Wrap; color: page.theme.accent; font.pixelSize: 12 }
@@ -79,13 +81,13 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Text { text: "选择位置"; color: page.theme.text; font.pixelSize: 15; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
-                ZButton { text: "重读地点"; secondary: true; enabled: !page.controller.state.busy; onClicked: page.controller.reloadLocations() }
+                ZButton { text: "重读地点"; secondary: true; enabled: !page.controlsBusy; onClicked: page.controller.reloadLocations() }
             }
             ZCombo {
                 id: preset; objectName: "iosPreset"
                 Layout.fillWidth: true; model: page.controller.locations; textRole: "name"; currentIndex: -1
                 displayText: currentIndex < 0 ? "从 location.md 选择预设地点" : currentText
-                enabled: !page.controller.state.busy
+                enabled: !page.controlsBusy
                 onActivated: {
                     longitude.text = page.controller.locations[currentIndex].longitude
                     latitude.text = page.controller.locations[currentIndex].latitude
@@ -97,15 +99,15 @@ ColumnLayout {
                 ColumnLayout {
                     Layout.fillWidth: true
                     Text { text: "经度"; color: page.theme.muted; font.pixelSize: 11 }
-                    ZField { id: longitude; objectName: "iosLongitude"; Layout.fillWidth: true; placeholderText: "-180 ～ 180"; enabled: !page.controller.state.busy; inputMethodHints: Qt.ImhFormattedNumbersOnly }
+                    ZField { id: longitude; objectName: "iosLongitude"; Layout.fillWidth: true; placeholderText: "-180 ～ 180"; enabled: !page.controlsBusy; inputMethodHints: Qt.ImhFormattedNumbersOnly }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     Text { text: "纬度"; color: page.theme.muted; font.pixelSize: 11 }
-                    ZField { id: latitude; objectName: "iosLatitude"; Layout.fillWidth: true; placeholderText: "-90 ～ 90"; enabled: !page.controller.state.busy; inputMethodHints: Qt.ImhFormattedNumbersOnly }
+                    ZField { id: latitude; objectName: "iosLatitude"; Layout.fillWidth: true; placeholderText: "-90 ～ 90"; enabled: !page.controlsBusy; inputMethodHints: Qt.ImhFormattedNumbersOnly }
                 }
             }
-            ZCombo { id: coordinateSystem; objectName: "iosCoordinateSystem"; Layout.fillWidth: true; model: ["WGS84 · GPS 原始坐标", "GCJ-02 · 高德 / 腾讯地图"]; currentIndex: 1; enabled: !page.controller.state.busy }
+            ZCombo { id: coordinateSystem; objectName: "iosCoordinateSystem"; Layout.fillWidth: true; model: ["WGS84 · GPS 原始坐标", "GCJ-02 · 高德 / 腾讯地图"]; currentIndex: 1; enabled: !page.controlsBusy }
             Text { Layout.fillWidth: true; text: "预设地点默认按高德坐标转换为 WGS84 后发送。也可手动输入经纬度并选择对应坐标系。"; wrapMode: Text.Wrap; color: page.theme.muted; font.pixelSize: 11 }
             RowLayout {
                 Layout.fillWidth: true; spacing: 10

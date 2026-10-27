@@ -40,6 +40,7 @@ ComboBox {
         background: Rectangle { color: parent.hovered ? control.theme.tint : control.theme.surface }
     }
     popup: Popup {
+        objectName: "comboPopup"
         y: control.height + 5; width: control.width
         padding: 6
         implicitHeight: Math.min(320, contentItem.implicitHeight + 12)

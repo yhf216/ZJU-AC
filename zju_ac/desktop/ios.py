@@ -103,6 +103,7 @@ class IosController(QObject):
     def state(self):
         return {
             "busy": self._job is not None,
+            "backgroundScanning": self._job is not None and self._job.automatic,
             "active": self._restore_device is not None,
             "applied": self._applied,
             "status": self._status,
@@ -170,7 +171,7 @@ class IosController(QObject):
 
     @Slot(int)
     def selectDevice(self, index):
-        if self._job is None:
+        if self._job is None or self._job.automatic:
             self._selected_index = index if 0 <= index < len(self._devices) else -1
             self.changed.emit()
 

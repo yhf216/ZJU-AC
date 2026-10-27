@@ -144,7 +144,8 @@ class UsbController(QObject):
     def selectPlatform(self, index):
         if index not in (0, 1) or index == self.platform or self.closing:
             return
-        if self.state["busy"] or self.state["active"]:
+        state = self.state
+        if (state["busy"] and not state.get("backgroundScanning")) or state["active"]:
             self.message = "请先恢复当前手机的定位，再切换平台。"
             self.changed.emit()
             return

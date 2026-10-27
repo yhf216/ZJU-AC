@@ -9,8 +9,10 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtCore import QMetaObject, QObject, QPointF, Qt, QUrl, Signal
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
 from zju_ac.android.controller import Worker
@@ -19,6 +21,7 @@ from zju_ac.desktop.bridge import DesktopBridge
 from zju_ac.desktop.ios import IosController
 from zju_ac.desktop.storage import ConfigStore
 from zju_ac.desktop.usb import UsbController
+from zju_ac.ios.device import Device
 
 
 class FakeAndroid(QObject):
@@ -158,3 +161,110 @@ def test_android_exit_restores_before_stopping_its_adb(failure):
     assert [call[0] for call in calls.mock_calls] == ["restore", "stop"]
     assert outcomes == [not failure]
     app.processEvents()
+
+
+@pytest.mark.parametrize("name", ["usbPlatform", "iosDevice", "iosPreset", "iosCoordinateSystem"])
+@pytest.mark.parametrize("selection", ["mouse", "keyboard"])
+def test_usb_dropdown_stays_open_across_background_device_scans(
+    usb, tmp_path, monkeypatch, name, selection
+):
+    app, controller, ios, _, _, _ = usb
+    ios._devices = [Device("00008110-0000000000000001", "Test phone", "16.7")]
+    ios._selected_index = 0
+    controller._update()
+    monkeypatch.setattr("zju_ac.desktop.bridge.setup", lambda *a: None)
+    bridge = DesktopBridge(ConfigStore(tmp_path / "main", CONFIG_PATH))
+    engine = QQmlApplicationEngine()
+    context = engine.rootContext()
+    context.setContextProperty("backend", bridge)
+    context.setContextProperty("iosBackend", ios)
+    context.setContextProperty("usbBackend", controller)
+    warnings = []
+    engine.warnings.connect(lambda items: warnings.extend(str(x) for x in items))
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).parents[1] / "zju_ac/desktop/qml/Main.qml")))
+    window = engine.rootObjects()[0]
+    window.setProperty("page", 3)
+    window.setHeight(1400)
+    window.show()
+    QTest.qWait(20)
+    combo = window.findChild(QQuickItem, name)
+    popup = None
+    try:
+        combo.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key_Space)
+        QTest.qWait(20)
+        popup = combo.findChild(QObject, "comboPopup")
+        assert popup is not None
+        closed = QSignalSpy(popup.closed)
+        activated = QSignalSpy(combo.activated)
+        assert popup.property("visible")
+        for _ in range(3):
+            ios._job = Mock(
+                automatic=True,
+                operation="scan",
+                error="",
+                cancelled=False,
+                modified=None,
+                value=list(ios._devices),
+            )
+            ios.changed.emit()
+            QTest.qWait(10)
+            assert combo.property("enabled")
+            assert popup.property("visible")
+            ios._finished()
+            QTest.qWait(10)
+            assert popup.property("visible")
+        assert closed.count() == 0
+        if selection == "mouse":
+            view = popup.property("contentItem")
+            option = next(
+                item
+                for item in view.property("contentItem").childItems()
+                if item.property("text") is not None
+            )
+            position = option.mapToScene(QPointF(option.width() / 2, option.height() / 2))
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, position.toPoint())
+        else:
+            QTest.keyClick(window, Qt.Key_Down)
+            QTest.keyClick(window, Qt.Key_Return)
+        QTest.qWait(20)
+        assert not popup.property("visible")
+        assert closed.count() == 1
+        assert activated.count() == 1
+        assert not warnings
+    finally:
+        ios._job = None
+        if popup is not None:
+            QMetaObject.invokeMethod(popup, "close")
+        window.hide()
+        bridge.shutdown()
+        engine.deleteLater()
+        app.processEvents()
+
+
+def test_device_selection_during_discovery_is_kept_without_allowing_concurrent_writes(usb):
+    _, controller, ios, backend, _, _ = usb
+    ios._devices = [Device("00008110-0000000000000001", "Test phone", "16.7")]
+    ios._selected_index = -1
+    ios._job = Mock(
+        automatic=True,
+        operation="scan",
+        error="",
+        cancelled=False,
+        modified=None,
+        value=list(ios._devices),
+    )
+    try:
+        controller.selectDevice(0)
+        assert ios.state["selectedIndex"] == 0
+        controller.applyLocation(0, "120", "30", "wgs84")
+        backend.prepare.assert_not_called()
+        ios._finished()
+        assert ios.state["selectedIndex"] == 0
+        ios._job = Mock(automatic=False)
+        controller.selectDevice(-1)
+        assert ios.state["selectedIndex"] == 0
+        controller.selectPlatform(1)
+        assert controller.state["platform"] == 0
+    finally:
+        ios._job = None
