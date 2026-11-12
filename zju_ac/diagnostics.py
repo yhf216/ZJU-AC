@@ -14,6 +14,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from . import __version__
+from .api_errors import symbolic_error_code
 
 LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
 EVENTS = {
@@ -29,6 +30,7 @@ EVENTS = {
     "code_cancelled",
     "channel_error",
     "http_response",
+    "submission_response",
     "own_status",
     "submit_cancelled",
     "network_error",
@@ -97,6 +99,9 @@ class Recorder:
         stage: str | None = None,
         action: str | None = None,
         operation: str | None = None,
+        api_error_code: str | None = None,
+        api_error_state: str | None = None,
+        api_error_source: str | None = None,
     ) -> None:
         if event not in EVENTS:
             return
@@ -119,6 +124,21 @@ class Recorder:
             data["http_status"] = http_status
         if outcome in OUTCOMES:
             data["outcome"] = outcome
+        if event == "submission_response":
+            code = symbolic_error_code(api_error_code)
+            if code is not None:
+                data["api_error_code"] = code
+            if api_error_state in {
+                "recognized",
+                "missing",
+                "unrecognized",
+                "conflicting",
+                "non_json",
+                "invalid_json",
+            }:
+                data["api_error_state"] = api_error_state
+            if api_error_source in {"root", "data", "result", "error", "none", "multiple"}:
+                data["api_error_source"] = api_error_source
         if source in {"course", "radar"}:
             data["source"] = source
         if reason in {

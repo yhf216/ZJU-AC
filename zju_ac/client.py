@@ -9,6 +9,7 @@ from typing import Any
 
 import requests
 
+from .api_errors import error_evidence, rejection_message
 from .diagnostics import record as diagnostic
 from .errors import (
     AuthenticationExpired,
@@ -86,7 +87,10 @@ class CoursesClient:
 
     @staticmethod
     def _read_response(
-        response: requests.Response, submitting: bool = False, gps: bool = False
+        response: requests.Response,
+        submitting: bool = False,
+        gps: bool = False,
+        activity: str | None = None,
     ) -> Any:
         try:
             if response.status_code in {301, 302, 303, 307, 308, 401}:
@@ -99,7 +103,9 @@ class CoursesClient:
                         "提交结果不确定，正在回查本人状态，不会自动重复提交。"
                     )
                 raise TemporaryError(f"服务暂时不可用（HTTP {response.status_code}）。")
-            if response.status_code != 200 and not (gps and response.status_code == 400):
+            if response.status_code != 200 and not (
+                submitting and response.status_code in {400, 409, 422}
+            ):
                 if submitting:
                     raise CheckinRejected(
                         f"签到提交被拒绝（HTTP {response.status_code}），请核对活动状态。"
@@ -107,26 +113,51 @@ class CoursesClient:
                 raise ProtocolError(f"接口请求失败（HTTP {response.status_code}）。")
             if "json" not in response.headers.get("content-type", "").lower():
                 if submitting:
+                    diagnostic(
+                        "submission_response",
+                        activity=activity,
+                        channel="gps" if gps else "number",
+                        http_status=response.status_code,
+                        api_error_state="non_json",
+                        api_error_source="none",
+                    )
                     raise SubmissionUncertain("提交响应无法识别，正在回查本人状态。")
                 raise AuthenticationExpired("接口未返回 JSON，可能已退出登录。")
             try:
                 payload = response.json()
             except ValueError as exc:
                 if submitting:
+                    diagnostic(
+                        "submission_response",
+                        activity=activity,
+                        channel="gps" if gps else "number",
+                        http_status=response.status_code,
+                        api_error_state="invalid_json",
+                        api_error_source="none",
+                    )
                     raise SubmissionUncertain("提交响应无法解析，正在回查本人状态。") from exc
                 raise ProtocolError("接口返回了无效 JSON。") from exc
+            code, code_state, code_source = error_evidence(payload)
+            if submitting:
+                diagnostic(
+                    "submission_response",
+                    activity=activity,
+                    channel="gps" if gps else "number",
+                    http_status=response.status_code,
+                    api_error_code=code,
+                    api_error_state=code_state,
+                    api_error_source=code_source,
+                )
             if (
-                gps
-                and isinstance(payload, dict)
-                and payload.get("error_code") == "radar_out_of_scope"
-            ):
-                raise CheckinRejected("GPS 位置超出签到范围，请按实际地点修改 config.toml。")
-            if response.status_code != 200 or (
-                isinstance(payload, dict)
-                and (payload.get("error_code") or payload.get("success") is False)
+                response.status_code != 200
+                or (
+                    isinstance(payload, dict)
+                    and (payload.get("error_code") or payload.get("success") is False)
+                )
+                or (submitting and code_state != "missing")
             ):
                 if submitting:
-                    raise CheckinRejected("服务端拒绝签到，请核对签到要求、设备限制及活动状态。")
+                    raise CheckinRejected(rejection_message(response.status_code, code, gps))
                 raise ProtocolError("接口返回业务错误，请核对平台接口。")
             return payload
         finally:
@@ -295,7 +326,7 @@ class CoursesClient:
         except requests.RequestException as exc:
             raise SubmissionUncertain("提交连接中断，正在回查本人状态，不会自动重复提交。") from exc
         diagnostic("http_response", channel="number", http_status=response.status_code)
-        self._read_response(response, submitting=True)
+        self._read_response(response, submitting=True, activity=rid)
 
     def submit_gps(
         self, record: Rollcall, coordinates: Coordinates, accuracy: float = 35.0
@@ -334,7 +365,7 @@ class CoursesClient:
                 "GPS 提交连接中断，正在回查本人状态，不会继续定位请求。"
             ) from exc
         diagnostic("http_response", channel="gps", http_status=response.status_code)
-        self._read_response(response, submitting=True, gps=True)
+        self._read_response(response, submitting=True, gps=True, activity=rid)
 
     def verify_attendance(self, record: Rollcall) -> bool:
         for attempt in range(3):
