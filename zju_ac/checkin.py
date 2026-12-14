@@ -120,14 +120,32 @@ class ConfirmedCheckin:
         self.code_reads: dict[str, int] = {}
         self.results: set[str] = set()
         self.asked: set[str] = set()
+        self.missing_location: set[str] = set()
         self.pending: dict[str, Prompt] = {}
         self.closed = False
+
+    def _sync_waiting(self) -> None:
+        if self.settings.gps is not None:
+            self.asked.difference_update(self.missing_location)
+            self.missing_location.clear()
+        # Reconsider only unsubmitted work after a paused settings change.
+        if not self.settings.auto_checkin:
+            self.asked.difference_update(self.automatic)
+            self.automatic.clear()
+            self.asked.difference_update(self.code_retries)
+            self.code_retries.clear()
+        elif self.settings.gps is None:
+            for rid, waiting in list(self.automatic.items()):
+                if waiting.record.kind == "GPS":
+                    self.automatic.pop(rid)
+                    self.asked.discard(rid)
 
     def observe(self, records: list[Rollcall]) -> None:
         if self.closed:
             return
         live = {record.id for record in records}
         current = {record.id: record for record in records}
+        self._sync_waiting()
         for rid, retry in list(self.code_retries.items()):
             latest = current.get(rid)
             if latest is None:
@@ -162,6 +180,7 @@ class ConfirmedCheckin:
                 )
                 if record.kind == "GPS":
                     if self.settings.gps is None:
+                        self.missing_location.add(record.id)
                         diagnostic("submit_cancelled", activity=record.id, reason="no_location")
                         self._status(record, "reminder", "未选择地点，请手动处理")
                         print("未配置 GPS 地点，本活动仅提醒，请检查 config.toml。", flush=True)
@@ -234,6 +253,7 @@ class ConfirmedCheckin:
             return
         if self.closed:
             return
+        self._sync_waiting()
         self._process_automatic()
         if self.pause_event is not None and self.pause_event.is_set():
             return
@@ -470,6 +490,7 @@ class ConfirmedCheckin:
             if self.stop_event is not None and self.stop_event.is_set():
                 return
             self._status(fresh, "submitting", "正在提交")
+            print(f"正在提交 GPS 签到，地点为 {display(location.name)}。", flush=True)
             diagnostic("submit_started", activity=fresh.id, channel="gps")
             self.client.submit_gps(fresh, location.coordinates, accuracy=location.accuracy)
         except MonitoringPaused:

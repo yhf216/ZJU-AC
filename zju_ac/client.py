@@ -20,7 +20,14 @@ from .errors import (
     TemporaryError,
 )
 from .gps import Coordinates
-from .models import SIGNED, AttendanceProgress, Rollcall, active_rollcalls, attendance_progress
+from .models import (
+    SIGNED,
+    AttendanceProgress,
+    Rollcall,
+    active_rollcalls,
+    attendance_progress,
+    personal_status,
+)
 from .network import configure_direct_session
 
 BASE_URL = "https://courses.zju.edu.cn"
@@ -267,7 +274,7 @@ class CoursesClient:
                     return status
                 # Missing fields can be recovered through discovery; conflicting
                 # explicit personal states must not become permission to submit.
-                if any(isinstance(item.get("status"), str) for item in matches):
+                if any(personal_status(item) is not None for item in matches):
                     return None
             if len(items) < 100:
                 break
@@ -298,11 +305,7 @@ class CoursesClient:
 
     @staticmethod
     def _personal_status(items: list[dict], record: Rollcall, source: str) -> str | None:
-        statuses = [
-            item["status"].strip().lower()
-            for item in items
-            if isinstance(item.get("status"), str) and item["status"].strip()
-        ]
+        statuses = [status for item in items if (status := personal_status(item)) is not None]
         reason = "matched" if statuses else "missing_status" if items else "missing_record"
         if len(set(statuses)) > 1:
             reason = "conflicting_records"

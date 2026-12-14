@@ -79,6 +79,16 @@ def attendance_progress(payload: Any) -> AttendanceProgress | None:
     )
 
 
+def personal_status(item: dict) -> str | None:
+    status = item.get("status")
+    if isinstance(status, str) and status.strip():
+        return status.strip().lower()
+    name = item.get("status_name")
+    if isinstance(name, str) and name.strip().lower() in COMPLETED | {"absent"}:
+        return name.strip().lower()
+    return None
+
+
 def active_rollcalls(payload: Any, now: datetime | None = None) -> list[Rollcall]:
     """Return unfinished attendance requests; reject ambiguous activity states."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rollcalls"), list):
@@ -88,7 +98,7 @@ def active_rollcalls(payload: Any, now: datetime | None = None) -> list[Rollcall
     for item in payload["rollcalls"]:
         if not isinstance(item, dict):
             raise ProtocolError("签到接口返回了无效记录。")
-        if item.get("status") in COMPLETED or item.get("is_expired") is True:
+        if personal_status(item) in COMPLETED or item.get("is_expired") is True:
             continue
         activity = item.get("rollcall_status")
         if activity in TERMINAL or activity in NOT_STARTED:

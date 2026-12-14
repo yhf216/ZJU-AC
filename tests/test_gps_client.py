@@ -20,6 +20,45 @@ RECORD = Rollcall("42", "测试课程", "签到", "GPS", course_id="7")
 LOCATION = Coordinates(30.30, 120.09)
 
 
+def test_select_location_after_discovery_and_submit_once():
+    client, prompts = Mock(), Mock()
+    prompts.poll.return_value = []
+    client.fresh_gps.return_value = RECORD
+    client.my_rollcall_status.return_value = "absent"
+    checkin = ConfirmedCheckin(client, prompts)
+    checkin.observe([RECORD])
+    checkin.process()
+    client.submit_gps.assert_not_called()
+    checkin.settings = Settings(gate="immediate", gps=GpsSettings("a", "地点", LOCATION))
+    for _ in range(2):
+        checkin.observe([RECORD])
+        checkin.process()
+    client.submit_gps.assert_called_once_with(RECORD, LOCATION, accuracy=35.0)
+
+
+def test_switch_to_manual_while_waiting_requires_confirmation():
+    client, prompts = Mock(), Mock()
+    prompts.poll.return_value = []
+    gps = GpsSettings("a", "地点", LOCATION)
+    checkin = ConfirmedCheckin(client, prompts, settings=Settings(gps=gps))
+    checkin.observe([RECORD])
+    checkin.settings = Settings(auto_checkin=False, gps=gps)
+    checkin.process()
+    checkin.observe([RECORD])
+    checkin.process()
+    prompts.ask.assert_called_once()
+    client.submit_gps.assert_not_called()
+
+
+def test_personal_status_name_fallback():
+    client = CoursesClient(Mock())
+    row = {"rollcall_id": 42, "status_name": "on_call_fine", "rollcall_status": "in_progress"}
+    client.get_json = Mock(return_value={"rollcalls": [row]})
+    assert client.rollcalls() == []
+    assert client._personal_status([row], RECORD, "radar") == "on_call_fine"
+    assert client._personal_status([dict(row, status="absent")], RECORD, "radar") == "absent"
+
+
 def gps_client(payload, status=200):
     response = Mock(status_code=status, headers={"content-type": "application/json"})
     response.json.return_value = payload

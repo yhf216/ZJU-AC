@@ -84,7 +84,8 @@ class ConfigStore:
         try:
             self.data = merge_presets(self.data, locations_file(directory))
         except (OSError, ValueError, ZjuError):
-            pass  # A malformed optional preset file must not prevent login.
+            # Never fall back to converted coordinates cached by an older release.
+            self.data = merge_presets(self.data, None)
         self.settings = parse_config(self.data)
 
     def reload_locations(self):

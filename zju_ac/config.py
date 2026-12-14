@@ -131,7 +131,7 @@ def load_config(path: Path | None = None) -> Settings:
     try:
         data = merge_presets(data, path.parent / "location.md")
     except (OSError, ValueError, ZjuError):
-        pass
+        data = merge_presets(data, None)
     return parse_config(data)
 
 

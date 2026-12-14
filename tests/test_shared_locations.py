@@ -16,8 +16,9 @@ def test_presets_are_added_without_selecting_or_overwriting_existing_places(tmp_
     assert merged["gps"]["location"] == "old"
     assert merged["gps"]["locations"]["old"] == original["gps"]["locations"]["old"]
     key = next(k for k in merged["gps"]["locations"] if k.startswith("md_"))
-    point = coordinates("120.1", "30.2", "gcj02")
-    assert merged["gps"]["locations"][key]["latitude"] == point.latitude
+    place = merged["gps"]["locations"][key]
+    assert (place["longitude"], place["latitude"]) == (120.1, 30.2)
+    assert place["latitude"] != coordinates("120.1", "30.2", "gcj02").latitude
     assert len(original["gps"]["locations"]) == 1
 
 
@@ -52,3 +53,27 @@ def test_removed_preset_clears_selection_instead_of_choosing_another(tmp_path):
     data["gps"]["location"] = next(iter(data["gps"]["locations"]))
     path.write_text("新：121,31", "utf-8")
     assert merge_presets(data, path)["gps"]["location"] == ""
+
+
+def test_upgrade_replaces_converted_cache_and_never_reuses_it(tmp_path, monkeypatch):
+    from zju_ac.desktop.storage import toml_dump
+
+    path = tmp_path / "location.md"
+    path.write_text("北4：120.077430,30.305743", "utf-8")
+    monkeypatch.setattr("zju_ac.desktop.storage.locations_file", lambda _: path)
+    data = merge_presets({}, path)
+    key = next(iter(data["gps"]["locations"]))
+    data["gps"]["location"] = key
+    old = coordinates("120.077430", "30.305743", "gcj02")
+    data["gps"]["locations"][key].update(latitude=old.latitude, longitude=old.longitude)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(toml_dump(data), "utf-8")
+    gps = ConfigStore(tmp_path).settings.gps
+    assert gps.location == key
+    assert gps.coordinates == coordinates("120.077430", "30.305743", "wgs84")
+    assert load_config(cfg).gps == gps
+    path.write_text("invalid", "utf-8")
+    assert ConfigStore(tmp_path).settings.gps is None
+    assert load_config(cfg).gps is None
+    path.unlink()
+    assert ConfigStore(tmp_path).settings.gps is None

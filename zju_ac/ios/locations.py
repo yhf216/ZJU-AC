@@ -79,11 +79,9 @@ def locations_file(directory: Path) -> Path:
     return path
 
 
-def merge_presets(data: dict, path: Path) -> dict:
-    """Add GCJ-02 presets as WGS84 choices; never pick a location for the user."""
-    if not path.is_file():
-        return data
-    presets = load_locations(path)
+def merge_presets(data: dict, path: Path | None) -> dict:
+    """Rebuild attendance choices from source values, independent of USB conversion."""
+    presets = load_locations(path) if path is not None and path.is_file() else []
     result = copy.deepcopy(data)
     gps = result.setdefault("gps", {})
     if not isinstance(gps, dict):
@@ -96,11 +94,11 @@ def merge_presets(data: dict, path: Path) -> dict:
             del locations[key]
     for item in presets:
         key = "md_" + hashlib.sha256(item["name"].encode("utf-8")).hexdigest()[:16]
-        point = coordinates(item["longitude"], item["latitude"], "gcj02")
+        # load_locations validated the pair. Match manual and TOML attendance inputs.
         locations[key] = {
             "name": item["name"],
-            "latitude": point.latitude,
-            "longitude": point.longitude,
+            "latitude": float(item["latitude"]),
+            "longitude": float(item["longitude"]),
         }
     selected = gps.get("location", "")
     if isinstance(selected, str) and selected.startswith("md_") and selected not in locations:
